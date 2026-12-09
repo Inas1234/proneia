@@ -296,8 +296,40 @@ impl App {
         self.width.saturating_sub(1).max(10)
     }
 
+    /// Width markdown renders at: prose rows keep two columns for the
+    /// speaker mark or its hanging indent.
+    fn prose_width(&self) -> usize {
+        self.usable().saturating_sub(2).max(8)
+    }
+
+    /// Give rendered prose its voice: the first row of a block starts with
+    /// the speaker mark at column 0, every other row hangs two columns in.
+    fn prose_lines(&self, rendered: Vec<Line>, first_of_block: bool) -> Vec<Line> {
+        let mut need_mark = first_of_block;
+        rendered
+            .into_iter()
+            .map(|l| {
+                if l.is_empty() || l.plain_text().is_empty() {
+                    return Line::new();
+                }
+                let lead = if std::mem::take(&mut need_mark) {
+                    Line::styled(
+                        format!("{} ", self.theme.glyphs.mark),
+                        self.theme.style(Role::Accent),
+                    )
+                } else {
+                    indent(2)
+                };
+                let mut out = lead;
+                out.extend(l);
+                out
+            })
+            .collect()
+    }
+
     pub fn commit_markdown(&mut self, text: &str) {
-        let lines = markdown::render(text, &self.theme, self.usable());
+        let rendered = markdown::render(text, &self.theme, self.prose_width());
+        let lines = self.prose_lines(rendered, true);
         self.commit_block(lines);
     }
 
@@ -355,18 +387,18 @@ impl App {
     fn echo_user(&mut self, text: &str) {
         let g = self.theme.glyphs;
         let first = Line::styled(
-            format!(" {} ", g.prompt),
+            format!("{} ", g.prompt),
             self.theme.style(Role::Accent).bold(),
         );
         let mut lines = Vec::new();
         for (i, l) in sanitize(text).lines().enumerate() {
-            let lead = if i == 0 { first.clone() } else { indent(3) };
+            let lead = if i == 0 { first.clone() } else { indent(2) };
             lines.extend(wrap_text(
                 l,
-                self.theme.style(Role::Text),
+                self.theme.style(Role::Text).bold(),
                 self.usable(),
                 &lead,
-                &indent(3),
+                &indent(2),
             ));
         }
         self.commit_block(lines);
@@ -521,7 +553,8 @@ impl App {
                 };
                 let rest = rest.trim_start_matches('\n');
                 if !rest.trim().is_empty() {
-                    let lines = markdown::render(rest, &self.theme, self.usable());
+                    let rendered = markdown::render(rest, &self.theme, self.prose_width());
+                    let lines = self.prose_lines(rendered, !started);
                     if started {
                         self.push_lines(lines)
                     } else {
@@ -891,13 +924,16 @@ impl App {
                 return;
             }
             self.stream.committed.push_str(&line);
-            let w = self.usable();
+            let w = self.prose_width();
             let rendered = markdown::render_line(src, &mut self.stream.md, &self.theme, w);
-            if self.stream.started_block {
-                self.push_lines(rendered);
+            let started = self.stream.started_block;
+            if started {
+                let lines = self.prose_lines(rendered, false);
+                self.push_lines(lines);
             } else if !src.trim().is_empty() {
                 self.stream.started_block = true;
-                self.commit_block(rendered);
+                let lines = self.prose_lines(rendered, true);
+                self.commit_block(lines);
             }
         }
     }
@@ -912,13 +948,14 @@ impl App {
             return;
         }
         self.stream.committed.push_str(&partial);
-        let w = self.usable();
+        let w = self.prose_width();
         let rendered = markdown::render_line(&partial, &mut self.stream.md, &self.theme, w);
-        if self.stream.started_block {
-            self.push_lines(rendered);
+        let started = std::mem::replace(&mut self.stream.started_block, true);
+        let lines = self.prose_lines(rendered, !started);
+        if started {
+            self.push_lines(lines);
         } else {
-            self.stream.started_block = true;
-            self.commit_block(rendered);
+            self.commit_block(lines);
         }
     }
 
@@ -1047,12 +1084,22 @@ impl App {
             let _ = tx.send(None);
             return;
         }
-        self.picker = Some(Picker { title: title.to_owned(), items, sel: 0, tx: Some(tx) });
+        self.picker = Some(Picker {
+            title: title.to_owned(),
+            items,
+            sel: 0,
+            tx: Some(tx),
+        });
     }
 
     /// Open a single-line prompt. `mask` hides the typed characters.
     pub fn open_prompt(&mut self, label: &str, mask: bool, tx: oneshot::Sender<Option<String>>) {
-        self.prompt = Some(Prompt { label: label.to_owned(), mask, buf: String::new(), tx: Some(tx) });
+        self.prompt = Some(Prompt {
+            label: label.to_owned(),
+            mask,
+            buf: String::new(),
+            tx: Some(tx),
+        });
     }
 
     fn picker_key(&mut self, key: KeyCode) {
@@ -1397,7 +1444,9 @@ impl App {
         let mut upper: Vec<Line> = Vec::new();
         if self.stream.mode == StreamMode::Prose && !self.stream.partial.trim().is_empty() {
             let mut md = self.stream.md.clone();
-            upper.extend(markdown::render_line(&self.stream.partial, &mut md, t, w));
+            let rendered =
+                markdown::render_line(&self.stream.partial, &mut md, t, self.prose_width());
+            upper.extend(self.prose_lines(rendered, !self.stream.started_block));
         }
         if let Some(c) = &self.chain {
             let opts = RailOpts {
@@ -1663,7 +1712,12 @@ impl App {
                 .push(" ", Style::PLAIN)
                 .push(p.title.clone(), t.style(Role::Text).bold()),
         );
-        let label_w = p.items.iter().map(|i| str_width(&i.label)).max().unwrap_or(0);
+        let label_w = p
+            .items
+            .iter()
+            .map(|i| str_width(&i.label))
+            .max()
+            .unwrap_or(0);
         for (i, item) in p.items.iter().enumerate() {
             let picked = i == p.sel;
             let mark = if picked { g.select } else { " " };
@@ -1672,7 +1726,11 @@ impl App {
                 .push(" ", Style::PLAIN);
             l.add(
                 item.label.clone(),
-                if picked { t.style(Role::Accent).bold() } else { t.style(Role::Text) },
+                if picked {
+                    t.style(Role::Accent).bold()
+                } else {
+                    t.style(Role::Text)
+                },
             );
             if !item.hint.is_empty() {
                 l.pad_to(5 + label_w + 2);
@@ -1885,7 +1943,7 @@ mod tests {
             },
             now,
         );
-        assert_eq!(texts(&a.take_commits()), vec!["  First line"]);
+        assert_eq!(texts(&a.take_commits()), vec!["\u{25b2} First line"]);
         let (live, _) = a.render_live(now);
         assert!(texts(&live).iter().any(|l| l == "  Second"));
         a.on_event(
@@ -1901,6 +1959,168 @@ mod tests {
             now,
         );
         assert_eq!(texts(&a.take_commits()), vec!["  Second line", "  Third"]);
+    }
+
+    fn color_app() -> App {
+        let theme = Theme::builtin("ember", ColorDepth::TrueColor, &Glyphs::UNICODE);
+        App::new(theme, AppOptions::default(), 80, 30)
+    }
+
+    #[test]
+    fn user_message_is_bold_at_column_zero() {
+        let mut a = color_app();
+        a.echo_user("fix the bug");
+        let lines = a.take_commits();
+        let l = lines.iter().find(|l| !l.is_empty()).unwrap();
+        assert_eq!(l.plain_text(), "\u{203a} fix the bug");
+        let body = l.spans.iter().find(|s| s.text.contains("fix")).unwrap();
+        assert!(body.style.bold, "{:?}", body.style);
+    }
+
+    #[test]
+    fn prose_block_starts_with_mark() {
+        let mut a = app();
+        let now = Instant::now();
+        a.on_event(Event::TurnStarted { turn: 1 }, now);
+        a.on_event(
+            Event::ModelTextDelta {
+                text: "Hello\nworld\n".into(),
+            },
+            now,
+        );
+        assert_eq!(texts(&a.take_commits()), vec!["\u{25b2} Hello", "  world"]);
+    }
+
+    #[test]
+    fn mark_once_per_block_across_deltas() {
+        let mut a = app();
+        let now = Instant::now();
+        a.on_event(Event::TurnStarted { turn: 1 }, now);
+        for d in ["Hel", "lo wor", "ld\nsecond li", "ne\n", "third"] {
+            a.on_event(Event::ModelTextDelta { text: d.into() }, now);
+        }
+        let (live, _) = a.render_live(now);
+        assert!(
+            texts(&live).iter().any(|l| l == "  third"),
+            "{:?}",
+            texts(&live)
+        );
+        a.on_event(
+            Event::AssistantText {
+                text: "Hello world\nsecond line\nthird".into(),
+            },
+            now,
+        );
+        assert_eq!(
+            texts(&a.take_commits()),
+            vec!["\u{25b2} Hello world", "  second line", "  third"]
+        );
+    }
+
+    #[test]
+    fn partial_first_line_shows_mark_live() {
+        let mut a = app();
+        let now = Instant::now();
+        a.on_event(Event::TurnStarted { turn: 1 }, now);
+        a.on_event(Event::ModelTextDelta { text: "Hel".into() }, now);
+        let (live, _) = a.render_live(now);
+        assert!(texts(&live).iter().any(|l| l == "\u{25b2} Hel"));
+    }
+
+    #[test]
+    fn json_stream_has_no_mark() {
+        let mut a = app();
+        let now = Instant::now();
+        a.on_event(Event::TurnStarted { turn: 2 }, now);
+        a.on_event(
+            Event::ModelTextDelta {
+                text: "{\"steps\": [".into(),
+            },
+            now,
+        );
+        assert!(a.take_commits().is_empty());
+        let (live, _) = a.render_live(now);
+        assert!(!texts(&live).iter().any(|l| l.contains('\u{25b2}')));
+    }
+
+    #[test]
+    fn markdown_blocks_get_mark_and_wrapped_rows_hang() {
+        let mut a = app();
+        a.commit_markdown(
+            "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen",
+        );
+        let t = texts(&a.take_commits());
+        assert!(t[0].starts_with("\u{25b2} one two"), "{t:?}");
+        assert!(
+            t.len() > 1 && t[1].starts_with("  ") && !t[1].starts_with("   "),
+            "{t:?}"
+        );
+    }
+
+    #[test]
+    fn finished_chain_recedes() {
+        use prometheus_protocol::{StepKind, StepReport, StepStatus};
+        let mut a = color_app();
+        let now = Instant::now();
+        let chain: Chain = serde_json::from_str(
+            r#"{"steps":[{"id":"s1","do":"shell","cmd":"make","expect":{"exit":0}}]}"#,
+        )
+        .unwrap();
+        a.on_event(
+            Event::ChainParsed {
+                chain_id: "c1".into(),
+                chain,
+            },
+            now,
+        );
+        let step = StepReport {
+            id: "s1".into(),
+            kind: StepKind::Shell,
+            verb: "shell".into(),
+            summary: String::new(),
+            status: StepStatus::Passed,
+            predicates: vec![],
+            duration_ms: 5,
+            checkpoint: None,
+            output: None,
+        };
+        a.on_event(
+            Event::StepFinished {
+                chain_id: "c1".into(),
+                report: step.clone(),
+            },
+            now,
+        );
+        a.on_event(
+            Event::ChainFinished {
+                report: ChainReport {
+                    chain_id: "c1".into(),
+                    note: String::new(),
+                    atomic: false,
+                    steps: vec![step],
+                    outcome: ChainOutcome::Clean,
+                    duration_ms: 5,
+                    model_text: String::new(),
+                },
+            },
+            now,
+        );
+        let lines = a.take_commits();
+        let row = lines
+            .iter()
+            .find(|l| l.plain_text().contains("s1"))
+            .expect("step row");
+        let span = |needle: &str| {
+            row.spans
+                .iter()
+                .find(|s| s.text.contains(needle))
+                .unwrap_or_else(|| panic!("{needle}: {:?}", row.spans))
+        };
+        let t = &a.theme;
+        assert_eq!(span("make").style, t.style(Role::Muted));
+        assert_eq!(span("s1").style, t.style(Role::Dim));
+        // the pass mark keeps its gold
+        assert_eq!(span("\u{2713}").style, t.style(Role::Pass).bold());
     }
 
     #[test]
@@ -1937,7 +2157,7 @@ mod tests {
             UserInput::Text("line one\nline two".into())
         );
         assert!(a.is_busy());
-        assert_eq!(texts(&a.take_commits()), vec![" › line one", "   line two"]);
+        assert_eq!(texts(&a.take_commits()), vec!["› line one", "  line two"]);
     }
 
     #[test]
@@ -2069,9 +2289,14 @@ mod tests {
             now,
         );
         a.on_event(step(1), now);
-        let live = texts(&a.render_live(now).0).join("
-");
-        assert!(live.contains("s1") && live.contains("s2") && !live.contains("s3"), "{live}");
+        let live = texts(&a.render_live(now).0).join(
+            "
+",
+        );
+        assert!(
+            live.contains("s1") && live.contains("s2") && !live.contains("s3"),
+            "{live}"
+        );
         assert_eq!(a.chain.as_ref().unwrap().steps.len(), 2);
         // A repeated step is not added twice.
         a.on_event(step(1), now);

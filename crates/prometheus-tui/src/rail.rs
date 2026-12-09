@@ -319,6 +319,7 @@ impl ChainView {
             StepState::Skipped => (g.skipped, theme.style(Role::Dim)),
         };
         let out_of_play = matches!(s.state, StepState::Undone | StepState::Skipped);
+        let finished = self.outcome.is_some();
         let (id_st, verb_st, target_st) = match s.state {
             _ if out_of_play => (
                 theme.style(Role::Dim),
@@ -334,6 +335,13 @@ impl ChainView {
                 theme.style(Role::Muted),
                 theme.style(Role::Text),
                 theme.style(Role::Text).bold(),
+            ),
+            // A finished chain recedes: ids dim, targets muted. Surprises
+            // keep their target bright, and gold predictions stay gold.
+            StepState::Passed | StepState::Observed if finished => (
+                theme.style(Role::Dim),
+                theme.style(Role::Muted),
+                theme.style(Role::Muted),
             ),
             _ => (
                 theme.style(Role::Muted),

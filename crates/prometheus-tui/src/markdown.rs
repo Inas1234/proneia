@@ -6,8 +6,8 @@ use crate::style::{Line, Style, sanitize, str_width};
 use crate::theme::{Role, Theme};
 use crate::wrap::{indent, wrap};
 
-/// Left margin of assistant prose.
-pub const PROSE_INDENT: usize = 2;
+/// Left margin of rendered prose. The caller adds the speaker mark or hang.
+pub const PROSE_INDENT: usize = 0;
 
 #[derive(Debug, Default, Clone)]
 pub struct MdState {
@@ -250,14 +250,14 @@ mod tests {
         assert_eq!(
             plain(&out),
             vec![
-                "  Plan",
-                "  • first item that is",
-                "    long enough to wrap",
-                "  1. one",
+                "Plan",
+                "• first item that is",
+                "  long enough to wrap",
+                "1. one",
                 "",
-                "  │ rust",
-                "  │ let x = 1;",
-                "  │",
+                "│ rust",
+                "│ let x = 1;",
+                "│",
             ]
         );
     }
