@@ -41,10 +41,14 @@ pub enum Role {
     /// Inline code in assistant prose.
     Code,
     Heading,
+    /// Added lines in diffs.
+    DiffAdd,
+    /// Removed lines in diffs.
+    DiffDel,
 }
 
 impl Role {
-    pub const ALL: [Role; 13] = [
+    pub const ALL: [Role; 15] = [
         Role::Text,
         Role::Muted,
         Role::Faint,
@@ -58,6 +62,8 @@ impl Role {
         Role::Warn,
         Role::Code,
         Role::Heading,
+        Role::DiffAdd,
+        Role::DiffDel,
     ];
 
     pub fn key(self) -> &'static str {
@@ -75,6 +81,8 @@ impl Role {
             Role::Warn => "warn",
             Role::Code => "code",
             Role::Heading => "heading",
+            Role::DiffAdd => "diff_add",
+            Role::DiffDel => "diff_del",
         }
     }
 }
@@ -186,6 +194,17 @@ pub struct Glyphs {
     pub bar_saved: &'static str,
     pub select: &'static str,
     pub sep: &'static str,
+    pub box_tl: &'static str,
+    pub box_tr: &'static str,
+    pub box_bl: &'static str,
+    pub box_br: &'static str,
+    pub box_h: &'static str,
+    pub box_v: &'static str,
+    /// Vertical line down the left of a block.
+    pub spine: &'static str,
+    pub spine_end: &'static str,
+    pub diff_add: &'static str,
+    pub diff_del: &'static str,
 }
 
 impl Glyphs {
@@ -222,6 +241,16 @@ impl Glyphs {
         bar_saved: "▱",
         select: "›",
         sep: "·",
+        box_tl: "╭",
+        box_tr: "╮",
+        box_bl: "╰",
+        box_br: "╯",
+        box_h: "─",
+        box_v: "│",
+        spine: "│",
+        spine_end: "╰",
+        diff_add: "+",
+        diff_del: "−",
     };
 
     pub const ASCII: Glyphs = Glyphs {
@@ -257,6 +286,16 @@ impl Glyphs {
         bar_saved: ".",
         select: ">",
         sep: "|",
+        box_tl: "+",
+        box_tr: "+",
+        box_bl: "+",
+        box_br: "+",
+        box_h: "-",
+        box_v: "|",
+        spine: "|",
+        spine_end: "`",
+        diff_add: "+",
+        diff_del: "-",
     };
 
     /// Unicode unless the config, `PROMETHEUS_ASCII` or the Linux console say otherwise.
@@ -594,6 +633,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn diff_roles_exist_with_expected_colors() {
+        assert!(Role::ALL.contains(&Role::DiffAdd) && Role::ALL.contains(&Role::DiffDel));
+        assert_eq!(Role::DiffAdd.key(), "diff_add");
+        assert_eq!(Role::DiffDel.key(), "diff_del");
+        let t = Theme::builtin("ember", ColorDepth::TrueColor, &Glyphs::UNICODE);
+        assert_eq!(
+            t.style(Role::DiffAdd).fg,
+            Some(Color::Rgb { r: 0xA9, g: 0xC7, b: 0x7D })
+        );
+        assert_eq!(
+            t.style(Role::DiffDel).fg,
+            Some(Color::Rgb { r: 0xE0, g: 0x8E, b: 0x7B })
+        );
+        let t = Theme::builtin("ember", ColorDepth::Ansi16, &Glyphs::UNICODE);
+        assert_eq!(t.style(Role::DiffAdd).fg, Some(Color::DarkGreen));
+        assert_eq!(t.style(Role::DiffDel).fg, Some(Color::DarkRed));
     }
 
     #[test]

@@ -25,6 +25,7 @@
 pub mod app;
 pub mod commands;
 pub mod demo;
+pub mod frame;
 pub mod input;
 pub mod markdown;
 pub mod rail;

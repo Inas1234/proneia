@@ -66,3 +66,11 @@ ansi = "white"
 fg = "#F2EFEC"
 ansi = "bright-white"
 bold = true
+
+[roles.diff_add]
+fg = "#D6D2CE"
+ansi = "default"
+
+[roles.diff_del]
+fg = "#7A7570"
+ansi = "bright-black"

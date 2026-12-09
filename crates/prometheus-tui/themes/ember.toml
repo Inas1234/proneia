@@ -82,3 +82,13 @@ fg = "#F2893B"
 ansi256 = 209
 ansi = "yellow"
 bold = true
+
+[roles.diff_add]
+fg = "#A9C77D"
+ansi256 = 150
+ansi = "green"
+
+[roles.diff_del]
+fg = "#E08E7B"
+ansi256 = 174
+ansi = "red"

@@ -45,3 +45,9 @@ italic = true
 [roles.heading]
 bold = true
 underline = true
+
+[roles.diff_add]
+bold = true
+
+[roles.diff_del]
+dim = true
