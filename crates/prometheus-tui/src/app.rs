@@ -1084,22 +1084,12 @@ impl App {
             let _ = tx.send(None);
             return;
         }
-        self.picker = Some(Picker {
-            title: title.to_owned(),
-            items,
-            sel: 0,
-            tx: Some(tx),
-        });
+        self.picker = Some(Picker { title: title.to_owned(), items, sel: 0, tx: Some(tx) });
     }
 
     /// Open a single-line prompt. `mask` hides the typed characters.
     pub fn open_prompt(&mut self, label: &str, mask: bool, tx: oneshot::Sender<Option<String>>) {
-        self.prompt = Some(Prompt {
-            label: label.to_owned(),
-            mask,
-            buf: String::new(),
-            tx: Some(tx),
-        });
+        self.prompt = Some(Prompt { label: label.to_owned(), mask, buf: String::new(), tx: Some(tx) });
     }
 
     fn picker_key(&mut self, key: KeyCode) {
@@ -1712,12 +1702,7 @@ impl App {
                 .push(" ", Style::PLAIN)
                 .push(p.title.clone(), t.style(Role::Text).bold()),
         );
-        let label_w = p
-            .items
-            .iter()
-            .map(|i| str_width(&i.label))
-            .max()
-            .unwrap_or(0);
+        let label_w = p.items.iter().map(|i| str_width(&i.label)).max().unwrap_or(0);
         for (i, item) in p.items.iter().enumerate() {
             let picked = i == p.sel;
             let mark = if picked { g.select } else { " " };
@@ -1726,11 +1711,7 @@ impl App {
                 .push(" ", Style::PLAIN);
             l.add(
                 item.label.clone(),
-                if picked {
-                    t.style(Role::Accent).bold()
-                } else {
-                    t.style(Role::Text)
-                },
+                if picked { t.style(Role::Accent).bold() } else { t.style(Role::Text) },
             );
             if !item.hint.is_empty() {
                 l.pad_to(5 + label_w + 2);
@@ -2119,8 +2100,15 @@ mod tests {
         let t = &a.theme;
         assert_eq!(span("make").style, t.style(Role::Muted));
         assert_eq!(span("s1").style, t.style(Role::Dim));
-        // the pass mark keeps its gold
+        // the pass mark and the prediction keep their gold
         assert_eq!(span("\u{2713}").style, t.style(Role::Pass).bold());
+        // the prediction may sit inline or on its own row below the step
+        let pred = lines
+            .iter()
+            .flat_map(|l| l.spans.iter())
+            .find(|s| s.text.contains("exit 0"))
+            .expect("prediction span");
+        assert_eq!(pred.style, t.style(Role::Pass));
     }
 
     #[test]
@@ -2289,14 +2277,9 @@ mod tests {
             now,
         );
         a.on_event(step(1), now);
-        let live = texts(&a.render_live(now).0).join(
-            "
-",
-        );
-        assert!(
-            live.contains("s1") && live.contains("s2") && !live.contains("s3"),
-            "{live}"
-        );
+        let live = texts(&a.render_live(now).0).join("
+");
+        assert!(live.contains("s1") && live.contains("s2") && !live.contains("s3"), "{live}");
         assert_eq!(a.chain.as_ref().unwrap().steps.len(), 2);
         // A repeated step is not added twice.
         a.on_event(step(1), now);
