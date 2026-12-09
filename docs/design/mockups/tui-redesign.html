@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Prometheus TUI refresh: mockup</title><style>
+:root{--page:#2A2624;--ink:#ECE1D1;--soft:#B9AD9F;--line:#453E3A;--screen:#0C0C0C;
+--t:#ECE1D1;--m:#A3968A;--f:#5E534A;--d:#857869;--a:#F2893B;--p:#F5C451;--s:#FF5A3C;--r:#8FB0C7;--w:#F0A848;--c:#DDBF94;--da:#A9C77D;--dd:#E08E7B}
+*{box-sizing:border-box}
+html{background:var(--page)}
+body{margin:0;padding:56px 40px 96px;color:var(--ink);font:16px/1.55 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}
+main{max-width:1260px;margin:0 auto}
+h1{font:600 34px/1.15 "Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;margin:0 0 12px;letter-spacing:-.01em}
+h2{font:600 20px/1.3 "Segoe UI Variable Display","Segoe UI",system-ui,sans-serif;margin:0 0 10px}
+p{margin:0 0 12px;max-width:68ch}
+.lede{color:var(--soft);font-size:17px}
+.bar{display:flex;gap:8px;align-items:center;margin:28px 0 0;color:var(--soft);font-size:14px;flex-wrap:wrap}
+.bar button{font:inherit;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:4px;padding:6px 12px;cursor:pointer}
+.bar button:hover{border-color:var(--soft)}
+.bar button:focus-visible{outline:2px solid var(--a);outline-offset:2px}
+.bar button[aria-pressed=true]{background:var(--ink);color:#1b1816;border-color:var(--ink)}
+section{display:grid;grid-template-columns:max-content minmax(260px,1fr);gap:20px 36px;align-items:start;margin-top:72px}
+section>.note{padding-top:2px}
+.note p{font-size:15px;color:var(--soft);max-width:44ch}
+.note p b{color:var(--ink);font-weight:600}
+.note .size{font-size:13px;margin-top:16px}
+@media (max-width:1240px){section{grid-template-columns:minmax(0,1fr)}.note{order:-1}.note p{max-width:68ch}}
+.term{background:var(--screen);color:var(--t);border:1px solid var(--line);border-radius:6px;padding:14px 2ch;overflow-x:auto;
+font:14px/19px "Cascadia Mono","Cascadia Code",Consolas,"DejaVu Sans Mono",monospace;font-variant-ligatures:none;max-width:100%}
+.ln{height:19px;white-space:pre}
+.ln u{text-decoration:none;display:inline-block;width:1ch;height:19px;vertical-align:top;transform:scaleY(1.24)}
+.ln i{font-style:normal;display:inline-block;width:1ch;text-align:center;height:19px;vertical-align:top}
+.m{color:var(--m)}.f{color:var(--f)}.d{color:var(--d)}.a{color:var(--a)}.p{color:var(--p)}.s{color:var(--s);font-weight:700}
+.r{color:var(--r)}.w{color:var(--w)}.c{color:var(--c)}.b{font-weight:700}.x{color:var(--s)}.da{color:var(--da)}.dd{color:var(--dd)}
+.cur{background:var(--t);color:var(--screen)}
+.mono .term span{color:var(--t)}
+.mono .term .a{font-weight:700}.mono .term .p{font-weight:700}.mono .term .s{background:var(--t);color:var(--screen)}
+.mono .term span.r{font-style:italic}.mono .term .c{text-decoration:underline}.mono .term .m{opacity:.8}
+.mono .term .d,.mono .term .f,.mono .term .dd{opacity:.55}.mono .term .da{font-weight:700}
+.mono .term .cur{background:var(--t);color:var(--screen);opacity:1}
+table{border-collapse:collapse;font-size:14px;margin-top:8px}
+td,th{text-align:left;padding:6px 18px 6px 0;border-bottom:1px solid var(--line);font-weight:400}
+th{color:var(--soft)}
+td code,p code{font:13px "Cascadia Mono",Consolas,monospace}
+.sw{display:inline-block;width:1.6em;height:1em;border-radius:2px;vertical-align:-2px;margin-right:8px}
+.wide{grid-template-columns:minmax(0,1fr)}.wide .note{order:-1}.wide .note p{max-width:68ch}
+.stack{display:grid;gap:10px}.stack h3,.pair h3{font:600 14px/1.4 "Segoe UI",system-ui,sans-serif;color:var(--soft);margin:10px 0 0}.stack h3:first-child{margin-top:0}
+.pair{display:flex;gap:20px;flex-wrap:wrap}.pair>div{display:grid;gap:10px;align-content:start}
+</style></head><body><main>
+<h1>Prometheus terminal UI refresh</h1>
+<p class="lede">Static mockups of the proposed look, drawn on a real character grid. The layout is still inline: scrollback above, and only the bottom region redraws. Each frame notes what changed from today and why.</p>
+<div class="bar"><span>Check the fallbacks:</span><button id="mono" aria-pressed="false">mono theme</button><button id="ascii" aria-pressed="false">ASCII glyphs</button></div>
+<section aria-labelledby="f0">
+<div class="term" role="img" aria-label="Terminal mockup: Today, for reference" style="width:calc(99ch + 4ch + 2px)">
+<div class="ln">  <span class="a"><i>▲</i></span> <span class="a b">prometheus</span><span class="m">  0.1.0</span></div>
+<div class="ln">    claude-code:opus   ~/code/tokenly   <span class="m">chain cap</span> 6</div>
+<div class="ln">    <span class="m">Enter sends, Alt-Enter adds a line, Esc cancels a run, Ctrl-C twice quits, /help lists</span></div>
+<div class="ln">    <span class="m">commands.</span></div>
+<div class="ln"></div>
+<div class="ln"> <span class="f">─────────────────────────────────────────────────────────────────────────────────────────────────</span></div>
+<div class="ln"> <span class="a b"><i>›</i></span> <span class="cur"> </span></div>
+<div class="ln"> claude-code:opus   <span class="m">turns</span> 0   <span class="m">cap</span> 6</div>
+</div>
+<div class="note"><h2 id="f0">Today, for reference</h2><p>The whole idle screen as it ships now: three header lines, a rule, a bare prompt, one line of stats. Nothing marks where you type or where the session lives.</p><p class="size">100 columns, 8 rows</p></div>
+</section>
+<section aria-labelledby="f1">
+<div class="term" role="img" aria-label="Terminal mockup: 1. First launch" style="width:calc(99ch + 4ch + 2px)">
+<div class="ln"><span class="f"><u>╭</u>─</span> <span class="a"><i>▲</i></span> <span class="a b">prometheus</span> <span class="m">0.1.0</span> <span class="f">────────────────────────────────────────────────────────────────────────────<u>╮</u></span></div>
+<div class="ln"><span class="f"><u>│</u></span>                                                                                                 <span class="f"><u>│</u></span></div>
+<div class="ln"><span class="f"><u>│</u></span>  Runs ahead of the model. It plans a chain of       <span class="b">Reading the rail</span>                            <span class="f"><u>│</u></span></div>
+<div class="ln"><span class="f"><u>│</u></span>  steps, predicts each result, and calls the model   <span class="m"><i>○</i></span> <span class="m">pending</span>    <span class="m">the prediction, in gray</span>        <span class="f"><u>│</u></span></div>
+<div class="ln"><span class="f"><u>│</u></span>  again only when a prediction fails.                <span class="p b"><i>✓</i></span> <span class="p">held</span>       <span class="m">it turns gold when it holds</span>    <span class="f"><u>│</u></span></div>
+<div class="ln"><span class="f"><u>│</u></span>                                                     <span class="s"><i>✗</i></span> <span class="s">surprise</span>   <span class="m">expected vs got, then replan</span>   <span class="f"><u>│</u></span></div>
+<div class="ln"><span class="f"><u>│</u></span>  <span class="m">model</span>  Opus 5.5 <span class="m">claude-code, subscription</span>          <span class="r"><i>↩</i></span> <span class="r">undone</span>     <span class="m">files back at the checkpoint</span>   <span class="f"><u>│</u></span></div>
+<div class="ln"><span class="f"><u>│</u></span>  <span class="m">cwd</span>    ~/code/tokenly <span class="m">(</span><span class="r">fix/expired-refresh</span><span class="m">)</span>                                                    <span class="f"><u>│</u></span></div>
+<div class="ln"><span class="f"><u>│</u></span>  <span class="m">chain</span>  up to 6 steps per model call                <span class="b">Last session here</span>                           <span class="f"><u>│</u></span></div>
+<div class="ln"><span class="f"><u>│</u></span>                                                     <span class="p"><i>◆</i></span> Paginate the /v1/keys listing             <span class="f"><u>│</u></span></div>
+<div class="ln"><span class="f"><u>│</u></span>  <span class="m">Try</span>  <span class="c">fix the failing test in tests/test_login.py</span>     <span class="p">3 model calls instead of 9</span>  <span class="m">yesterday</span>     <span class="f"><u>│</u></span></div>
+<div class="ln"><span class="f"><u>│</u></span>                                                                                                 <span class="f"><u>│</u></span></div>
+<div class="ln"><span class="f"><u>╰</u>─────────────────────────────────────────────────────────────────────────────────────────────────<u>╯</u></span></div>
+<div class="ln"></div>
+<div class="ln"><span class="f"><u>╭</u>─────────────────────────────────────────────────────────────────────────────────────────────────<u>╮</u></span></div>
+<div class="ln"><span class="f"><u>│</u></span> <span class="a b"><i>›</i></span> <span class="cur"> </span><span class="d">Describe a task, or type / for commands</span>                                                      <span class="f"><u>│</u></span></div>
+<div class="ln"><span class="f"><u>╰</u>─────────────────────────────────────────────────────────────────────────────────────────────────<u>╯</u></span></div>
+<div class="ln">  Opus 5.5 <span class="m">claude-code</span>   ~/code/tokenly <span class="m">(</span><span class="r">fix/expired-refresh</span><span class="m">)</span>                 <span class="m">mode</span> <span class="b">auto</span> <span class="m">(shift+tab)</span></div>
+<div class="ln">  <span class="m">enter</span> send   <span class="m">alt+enter</span> new line   <span class="m">/</span> commands   <span class="m">@</span> files                                <span class="m">?</span> shortcuts</div>
+</div>
+<div class="note"><h2 id="f1">1. First launch</h2><p><b>Welcome card.</b> The three loose header lines become one framed card. The left half says what Prometheus does and where it is running. The right half is a legend for the rail, drawn in the real glyphs and colors, so the first thing a new user learns is how to read a chain.</p><p><b>Framed input.</b> A rounded box with a placeholder replaces the rule and bare prompt. The box paints no background, so it still sits on whatever the terminal uses.</p><p><b>Two status rows.</b> The first says where you are: model, folder, branch, and the permission mode with its shift+tab hint. The second holds the session numbers once there are any; before the first task it lists the keys.</p><p class="size">100 columns, 19 rows</p></div>
+</section>
+<section aria-labelledby="f2">
+<div class="term" role="img" aria-label="Terminal mockup: 2. Mid-task" style="width:calc(99ch + 4ch + 2px)">
+<div class="ln"><span class="a b"><i>›</i></span> <span class="b">Users with an expired session token get logged out instead of refreshed. Fix it.</span></div>
+<div class="ln"></div>
+<div class="ln"><span class="a"><i>▲</i></span> I'll reproduce the logout first, then read the expiry check in the session helper.</div>
+<div class="ln"></div>
+<div class="ln">  <span class="a"><i>▸</i></span> <span class="a">c1</span>  <span class="m">Reproduce the logout and read the expiry check</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="m"><i>◆</i></span> <span class="d">s1</span> <span class="d">shell </span> <span class="m">pytest tests/test_login.py -q</span>  <span class="m"><i>→</i> model, 23 lines</span>     <span class="m">  1.9s</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="m"><i>◆</i></span> <span class="d">s2</span> <span class="d">read  </span> <span class="m">src/auth/session.py:30-72    </span>  <span class="m"><i>→</i> model, 43 lines</span>     <span class="m">   8ms</span></div>
+<div class="ln">  <span class="f"><u>╰</u></span> <span class="p b">2/2 as expected</span> <span class="f"><i>·</i></span> <span class="p">1 turn saved</span> <span class="f"><i>·</i></span> <span class="m">1.9s</span></div>
+<div class="ln"></div>
+<div class="ln"><span class="a"><i>▲</i></span> <span class="c">load_session</span> raises on an expired token and never calls <span class="c">tokens.refresh</span>. I'll refresh inside the</div>
+<div class="ln">  helper, relax the guard in <span class="c">tokens.py</span>, then run the login tests and the full suite.</div>
+<div class="ln"></div>
+<div class="ln">  <span class="a"><i>▸</i></span> <span class="a b">c2</span>  <span class="b">Refresh expired tokens in the session helper</span>                      <span class="r">atomic</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="p b"><i>✓</i></span> <span class="d">s1</span> <span class="d">edit  </span> <span class="m">src/auth/session.py            </span>  <span class="p">1 match</span>                <span class="r"><i>⟲</i></span> <span class="m">  40ms</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 47</span> <span class="m">  if token.expired:</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 48</span> <span class="dd"><i>−</i>     raise SessionExpired(token.user_id)</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 48</span> <span class="da">+     token = tokens.refresh(token)</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 49</span> <span class="da">+     store.put(session_id, token)</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="p b"><i>✓</i></span> <span class="d">s2</span> <span class="d">edit  </span> <span class="m">src/auth/tokens.py             </span>  <span class="p">1 match</span>                <span class="r"><i>⟲</i></span> <span class="m">  38ms</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 31</span> <span class="dd"><i>−</i> if token.expired:</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 31</span> <span class="da">+ if token.expired and not token.refreshable:</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="a"><i>●</i></span> <span class="m">s3</span> shell  <span class="b">pytest tests/test_login.py -q  </span>  <span class="m">exit 0, has "passed"</span>     <span class="m">  1.8s</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="f"><u>│</u></span> <span class="m">collected 14 items</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="f"><u>│</u></span> <span class="m">tests/test_login.py .........</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="m"><i>○</i></span> <span class="m">s4</span> <span class="m">shell </span> <span class="m">pytest -q                      </span>  <span class="m">exit 0, no "FAILED"</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="m"><i>○</i></span> <span class="m">s5</span> <span class="m">finish</span> <span class="m">Expired tokens refresh at login</span>  <span class="m">final checks</span></div>
+<div class="ln"></div>
+<div class="ln">  <span class="a"><i>●</i></span> <span class="b">Running c2</span>  step 3 of 5   <span class="m">12.4s</span>                                                <span class="m">esc to interrupt</span></div>
+<div class="ln">  <span class="m">queued</span>  also add a regression test for the refresh path</div>
+<div class="ln"><span class="f"><u>╭</u>─────────────────────────────────────────────────────────────────────────────────────────────────<u>╮</u></span></div>
+<div class="ln"><span class="f"><u>│</u></span> <span class="d"><i>›</i></span> <span class="cur"> </span><span class="d">Type to queue a follow-up</span>                                                                    <span class="f"><u>│</u></span></div>
+<div class="ln"><span class="f"><u>╰</u>─────────────────────────────────────────────────────────────────────────────────────────────────<u>╯</u></span></div>
+<div class="ln">  Opus 5.5 <span class="m">claude-code</span>   ~/code/tokenly <span class="m">(</span><span class="r">fix/expired-refresh</span><span class="m">)</span>                  <span class="m">mode</span> <span class="b">ask</span> <span class="m">(shift+tab)</span></div>
+<div class="ln">  <span class="m">calls</span> 2   <span class="a"><i>▰</i><i>▰</i></span><span class="p"><i>▱</i><i>▱</i><i>▱</i></span> <span class="m">saved</span> <span class="p">3 (60%)</span>   <span class="m">clean</span> 100%   <span class="m">cap</span> 6   <span class="m">ctx</span> 14%   24.9k <span class="m">tokens</span>           <span class="m">?</span> shortcuts</div>
+</div>
+<div class="note"><h2 id="f2">2. Mid-task</h2><p><b>Three voices.</b> You and Prometheus both speak from column 0: your message is bold after the prompt glyph, its prose is regular weight after the ember flame mark. The rail is indented under them, and its finished steps drop a notch (gray targets, dimmer ids) so prose is the brightest text on screen. Gold predictions and the running step keep their weight.</p><p><b>The rail has a spine.</b> A faint line runs down column 2 from the chain header to its summary. It costs no width, ties a chain into one object, and stays open at the bottom while the chain is running.</p><p><b>Edits show their diff</b> under the step, at the same column where live output and expected/got already hang. Removed lines are clay, added lines sage, and each keeps its sign.</p><p><b>Activity line.</b> One line above the input says what is running, for how long, and how to stop it. This was a note buried in the rule.</p><p><b>Ledger.</b> The savings bar now uses one cell per model call: two spent, three saved.</p><p class="size">100 columns, 34 rows</p></div>
+</section>
+<section aria-labelledby="f3">
+<div class="term" role="img" aria-label="Terminal mockup: 3. Approval" style="width:calc(99ch + 4ch + 2px)">
+<div class="ln"><span class="a b"><i>›</i></span> <span class="b">Users with an expired session token get logged out instead of refreshed. Fix it.</span></div>
+<div class="ln"></div>
+<div class="ln"><span class="a"><i>▲</i></span> I'll reproduce the logout first, then read the expiry check in the session helper.</div>
+<div class="ln"></div>
+<div class="ln">  <span class="a"><i>▸</i></span> <span class="a">c1</span>  <span class="m">Reproduce the logout and read the expiry check</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="m"><i>◆</i></span> <span class="d">s1</span> <span class="d">shell </span> <span class="m">pytest tests/test_login.py -q</span>  <span class="m"><i>→</i> model, 23 lines</span>     <span class="m">  1.9s</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="m"><i>◆</i></span> <span class="d">s2</span> <span class="d">read  </span> <span class="m">src/auth/session.py:30-72    </span>  <span class="m"><i>→</i> model, 43 lines</span>     <span class="m">   8ms</span></div>
+<div class="ln">  <span class="f"><u>╰</u></span> <span class="p b">2/2 as expected</span> <span class="f"><i>·</i></span> <span class="p">1 turn saved</span> <span class="f"><i>·</i></span> <span class="m">1.9s</span></div>
+<div class="ln"></div>
+<div class="ln"><span class="a"><i>▲</i></span> <span class="c">load_session</span> raises on an expired token and never calls <span class="c">tokens.refresh</span>. I'll refresh inside the</div>
+<div class="ln">  helper, relax the guard in <span class="c">tokens.py</span>, then run the login tests and the full suite.</div>
+<div class="ln"></div>
+<div class="ln">  <span class="a"><i>▸</i></span> <span class="a b">c2</span>  <span class="b">Refresh expired tokens in the session helper</span>                          <span class="r">atomic</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="m"><i>○</i></span> <span class="m">s1</span> <span class="m">edit  </span> <span class="m">src/auth/session.py            </span>  <span class="m">1 match</span>                <span class="r"><i>⟲</i> reversible</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 47</span> <span class="m">  if token.expired:</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 48</span> <span class="dd"><i>−</i>     raise SessionExpired(token.user_id)</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 48</span> <span class="da">+     token = tokens.refresh(token)</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 49</span> <span class="da">+     store.put(session_id, token)</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="m"><i>○</i></span> <span class="m">s2</span> <span class="m">edit  </span> <span class="m">src/auth/tokens.py             </span>  <span class="m">1 match</span>                <span class="r"><i>⟲</i> reversible</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 31</span> <span class="dd"><i>−</i> if token.expired:</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 31</span> <span class="da">+ if token.expired and not token.refreshable:</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="m"><i>○</i></span> <span class="m">s3</span> <span class="m">shell </span> <span class="m">pytest tests/test_login.py -q  </span>  <span class="m">exit 0, has "passed"</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="m"><i>○</i></span> <span class="m">s4</span> <span class="m">shell </span> <span class="m">pytest -q                      </span>  <span class="m">exit 0, no "FAILED"</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="m"><i>○</i></span> <span class="m">s5</span> <span class="m">finish</span> <span class="m">Expired tokens refresh at login</span>  <span class="m">final checks</span></div>
+<div class="ln"></div>
+<div class="ln"><span class="a"><u>╭</u>─</span> <span class="a b">Run chain c2?</span> <span class="a">─────────────────────────────────────────────────────────────────────────────────<u>╮</u></span></div>
+<div class="ln"><span class="a"><u>│</u></span> 2 steps edit files. Both are checkpointed first, so they can be undone. 2 steps run <span class="c">pytest</span>.     <span class="a"><u>│</u></span></div>
+<div class="ln"><span class="a"><u>│</u></span>                                                                                                 <span class="a"><u>│</u></span></div>
+<div class="ln"><span class="a"><u>│</u></span> <span class="a"><i>›</i></span> <span class="a b">y</span>  <span class="b">Run it</span>                                                                                     <span class="a"><u>│</u></span></div>
+<div class="ln"><span class="a"><u>│</u></span>   <span class="a b">a</span>  Run it, and switch to <span class="b">auto</span>: chains that can be undone stop asking                          <span class="a"><u>│</u></span></div>
+<div class="ln"><span class="a"><u>│</u></span>   <span class="a b">n</span>  Don't run it                                                                               <span class="a"><u>│</u></span></div>
+<div class="ln"><span class="a"><u>╰</u>─────────────────────────────────────────────────────────────────────────────────────────────────<u>╯</u></span></div>
+<div class="ln">  <span class="m">press</span> y <span class="m">/</span> a <span class="m">/</span> n<span class="m">, or <i>↑</i> <i>↓</i> and enter</span>                                                    <span class="m">esc declines</span></div>
+<div class="ln">  Opus 5.5 <span class="m">claude-code</span>   ~/code/tokenly <span class="m">(</span><span class="r">fix/expired-refresh</span><span class="m">)</span>                  <span class="m">mode</span> <span class="b">ask</span> <span class="m">(shift+tab)</span></div>
+</div>
+<div class="note"><h2 id="f3">3. Approval</h2><p><b>The prompt becomes a framed choice list</b> in place of the input, with an ember border because it is the one thing waiting on you. Keys y, a and n still answer directly; arrows and Enter work too.</p><p><b>You approve what you can see.</b> Pending edits show their diff before anything runs, and each changing step is tagged with whether it can be undone.</p><p><b>What <code>a</code> does.</b> It runs this chain and moves the session up one mode, from ask to auto. The status row changes to match, so there is one concept to learn instead of a separate allowlist. In auto, where only irreversible steps ask, the prompt offers y and n only: the next mode up is bypass, and that has its own confirmation.</p><p>The frame title carries the question, so the state reads without color.</p><p class="size">100 columns, 34 rows</p></div>
+</section>
+<section aria-labelledby="f4">
+<div class="term" role="img" aria-label="Terminal mockup: 4. Surprise, rollback, done" style="width:calc(99ch + 4ch + 2px)">
+<div class="ln">  <span class="m"><i>…</i> c1 and the first plan, as in frame 2 <i>…</i></span></div>
+<div class="ln"></div>
+<div class="ln">  <span class="a"><i>▸</i></span> <span class="a">c2</span>  <span class="m">Refresh expired tokens in the session helper</span>                      <span class="r">atomic</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="r"><i>↩</i></span> <span class="d">s1</span> <span class="d">edit  </span> <span class="d">src/auth/session.py            </span>  <span class="d">1 match</span>                  <span class="d">undone</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="r"><i>↩</i></span> <span class="d">s2</span> <span class="d">edit  </span> <span class="d">src/auth/tokens.py             </span>  <span class="d">1 match</span>                  <span class="d">undone</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="r"><i>↩</i></span> <span class="d">s3</span> <span class="d">shell </span> <span class="d">pytest tests/test_login.py -q  </span>  <span class="d">exit 0, has "passed"</span>     <span class="d">undone</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="s"><i>✗</i></span> <span class="m">s4</span> <span class="m">shell </span> pytest -q                        <span class="s">exit 0, no "FAILED"</span>      <span class="m">  6.2s</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="m">expected</span>  exit 0</div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="m">got</span>       <span class="s">exit 1</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>                       <span class="m">FAILED tests/test_api.py::test_refresh_rate_limit</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>                       <span class="m">assert limiter.count("refresh") == 1, got 3</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="d"><i>–</i></span> <span class="d">s5</span> <span class="d">finish</span> <span class="d">Expired tokens refresh at login</span>  <span class="d">final checks</span>            <span class="d">skipped</span></div>
+<div class="ln">  <span class="r"><i>↩</i> restored to before s1: atomic chain, both edits undone</span></div>
+<div class="ln">  <span class="f"><u>╰</u></span> <span class="m">3/5 as expected</span> <span class="f"><i>·</i></span> <span class="s">surprise at s4</span> <span class="f"><i>·</i></span> <span class="m">3 turns saved</span> <span class="f"><i>·</i></span> <span class="m">back to the model</span> <span class="f"><i>·</i></span> <span class="m">9.2s</span></div>
+<div class="ln"></div>
+<div class="ln">  <span class="m"><i>✎</i> note</span>  load_session runs on every request, so a refresh there must not count against the limiter</div>
+<div class="ln"></div>
+<div class="ln"><span class="a"><i>▲</i></span> The full suite caught what the login tests could not: the refresh was hitting the rate limiter.</div>
+<div class="ln">  Same fix, with the limiter count switched off for this call.</div>
+<div class="ln"></div>
+<div class="ln">  <span class="a"><i>▸</i></span> <span class="a">c3</span>  <span class="m">Refresh at login without counting against the limiter</span>             <span class="r">atomic</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="p b"><i>✓</i></span> <span class="d">s1</span> <span class="d">edit  </span> <span class="m">src/auth/session.py            </span>  <span class="p">1 match</span>                <span class="r"><i>⟲</i></span> <span class="m">  41ms</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 47</span> <span class="m">  if token.expired:</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 48</span> <span class="dd"><i>−</i>     raise SessionExpired(token.user_id)</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 48</span> <span class="da">+     token = tokens.refresh(token, count=False)</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 49</span> <span class="da">+     store.put(session_id, token)</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="p b"><i>✓</i></span> <span class="d">s2</span> <span class="d">edit  </span> <span class="m">src/auth/tokens.py             </span>  <span class="p">2 matches</span>              <span class="r"><i>⟲</i></span> <span class="m">  44ms</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 29</span> <span class="dd"><i>−</i> def refresh(token):</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 29</span> <span class="da">+ def refresh(token, count=True):</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 30</span> <span class="m">      <i>…</i></span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 33</span> <span class="dd"><i>−</i>     limiter.hit("refresh")</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 33</span> <span class="da">+     if count: limiter.hit("refresh")</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="p b"><i>✓</i></span> <span class="d">s3</span> <span class="d">shell </span> <span class="m">pytest tests/test_login.py -q  </span>  <span class="p">exit 0, has "passed"</span>     <span class="m">  1.8s</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="p b"><i>✓</i></span> <span class="d">s4</span> <span class="d">shell </span> <span class="m">pytest -q                      </span>  <span class="p">exit 0, no "FAILED"</span>      <span class="m">  6.4s</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="p b"><i>✓</i></span> <span class="d">s5</span> <span class="d">finish</span> <span class="m">Expired tokens refresh at login</span>  <span class="p">final checks</span>             <span class="m">  0.3s</span></div>
+<div class="ln">  <span class="f"><u>╰</u></span> <span class="p b">5/5 as expected</span> <span class="f"><i>·</i></span> <span class="p">4 turns saved</span> <span class="f"><i>·</i></span> <span class="p">final checks passed</span> <span class="f"><i>·</i></span> <span class="m">8.6s</span></div>
+<div class="ln"></div>
+<div class="ln"><span class="f"><u>╭</u>─</span> <span class="p"><i>◆</i></span> <span class="p b">Done</span> <span class="f">─────────────────────────────────────────────────────────────────────────────<u>╮</u></span></div>
+<div class="ln"><span class="f"><u>│</u></span> Expired tokens now refresh inside <span class="c">load_session</span> instead of logging the user out.      <span class="f"><u>│</u></span></div>
+<div class="ln"><span class="f"><u>│</u></span>                                                                                      <span class="f"><u>│</u></span></div>
+<div class="ln"><span class="f"><u>│</u></span> <span class="a"><i>▰</i><i>▰</i><i>▰</i></span><span class="p"><i>▱</i><i>▱</i><i>▱</i><i>▱</i><i>▱</i><i>▱</i><i>▱</i><i>▱</i></span>  <span class="b">3 model calls instead of 11</span>   <span class="p b">73% saved</span>                                 <span class="f"><u>│</u></span></div>
+<div class="ln"><span class="f"><u>│</u></span> <span class="m">3 chains, 2 clean   11 steps   61.2k tokens   Opus 5.5, subscription   41.7s</span>         <span class="f"><u>│</u></span></div>
+<div class="ln"><span class="f"><u>│</u></span> <span class="m">changed</span>  src/auth/session.py   src/auth/tokens.py                                    <span class="f"><u>│</u></span></div>
+<div class="ln"><span class="f"><u>╰</u>──────────────────────────────────────────────────────────────────────────────────────<u>╯</u></span></div>
+<div class="ln"></div>
+<div class="ln"><span class="f"><u>╭</u>─────────────────────────────────────────────────────────────────────────────────────────────────<u>╮</u></span></div>
+<div class="ln"><span class="f"><u>│</u></span> <span class="a b"><i>›</i></span> <span class="cur"> </span><span class="d">Describe a task, or type / for commands</span>                                                      <span class="f"><u>│</u></span></div>
+<div class="ln"><span class="f"><u>╰</u>─────────────────────────────────────────────────────────────────────────────────────────────────<u>╯</u></span></div>
+<div class="ln">  Opus 5.5 <span class="m">claude-code</span>   ~/code/tokenly <span class="m">(</span><span class="r">fix/expired-refresh</span><span class="m">)</span>                  <span class="m">mode</span> <span class="b">ask</span> <span class="m">(shift+tab)</span></div>
+<div class="ln">  <span class="m">calls</span> 3   <span class="a"><i>▰</i><i>▰</i><i>▰</i></span><span class="p"><i>▱</i><i>▱</i><i>▱</i><i>▱</i><i>▱</i><i>▱</i><i>▱</i><i>▱</i></span> <span class="m">saved</span> <span class="p">8 (73%)</span>   <span class="m">clean</span> 67%   <span class="m">cap</span> 6   <span class="m">ctx</span> 21%   61.2k <span class="m">tokens</span>      <span class="m">?</span> shortcuts</div>
+</div>
+<div class="note"><h2 id="f4">4. Surprise, rollback, done</h2><p><b>Expected and got are stacked</b>, one per line, so the two values line up under each other and the failing test name gets the full width.</p><p><b>The rollback sits on the spine.</b> The steel arrow replaces the rail line at the point where time went backwards. Undone steps lose their diff, because those changes no longer exist.</p><p><b>The task card is framed</b> and closes the task the way the welcome card opened the session. The bar counts calls one cell each: three spent, eight saved.</p><p class="size">100 columns, 50 rows</p></div>
+</section>
+<section aria-labelledby="f5"><div class="stack"><h3>Typing /</h3><div class="term" role="img" aria-label="Terminal mockup: Typing /" style="width:calc(99ch + 4ch + 2px)">
+<div class="ln"><span class="f"><u>╭</u>─────────────────────────────────────────────────────────────────────────────────────────────────<u>╮</u></span></div>
+<div class="ln"><span class="f"><u>│</u></span> <span class="a b"><i>›</i></span> /<span class="cur"> </span>                                                                                            <span class="f"><u>│</u></span></div>
+<div class="ln"><span class="f"><u>╰</u>─────────────────────────────────────────────────────────────────────────────────────────────────<u>╯</u></span></div>
+<div class="ln">  <span class="a"><i>›</i></span> <span class="a b">/model</span> <span class="m">[provider:model]</span>        <span class="b">Show or switch the model</span></div>
+<div class="ln">    /mode <span class="m">[plan|ask|auto|bypass]</span>   <span class="m">Choose when Prometheus asks before acting</span></div>
+<div class="ln">    /cap <span class="m">&lt;n&gt;</span>                       <span class="m">Set the most steps a chain may have</span></div>
+<div class="ln">    /notes <span class="m"></span>                        <span class="m">Show the notes learned from surprises</span></div>
+<div class="ln">    /undo <span class="m"></span>                         <span class="m">Roll the workspace back to the last checkpoint</span></div>
+<div class="ln">    /stats <span class="m"></span>                        <span class="m">Show turns, savings and tokens for this session</span></div>
+<div class="ln">    /login <span class="m">[provider]</span>              <span class="m">Choose a provider and sign in</span></div>
+<div class="ln">    /think <span class="m">[level]</span>                 <span class="m">Set thinking effort and display</span></div>
+<div class="ln">    /help <span class="m"></span>                         <span class="m">List commands and keys</span></div>
+<div class="ln">    /quit <span class="m"></span>                         <span class="m">Leave Prometheus</span></div>
+<div class="ln">  <span class="m"><i>↑</i> <i>↓</i></span> choose   <span class="m">tab</span> complete   <span class="m">enter</span> run                                                   <span class="m">esc</span> close</div>
+</div><h3>/model, then enter</h3><div class="term" role="img" aria-label="Terminal mockup: /model, then enter" style="width:calc(99ch + 4ch + 2px)">
+<div class="ln"><span class="f"><u>╭</u>─────────────────────────────────────────────────────────────────────────────────────────────────<u>╮</u></span></div>
+<div class="ln"><span class="f"><u>│</u></span> <span class="a b"><i>›</i></span> /model <span class="cur"> </span>                                                                                      <span class="f"><u>│</u></span></div>
+<div class="ln"><span class="f"><u>╰</u>─────────────────────────────────────────────────────────────────────────────────────────────────<u>╯</u></span></div>
+<div class="ln">  <span class="a"><i>›</i></span> <span class="a b">Opus 5.5</span>      <span class="m">claude-code</span>     <span class="m">subscription</span>    <span class="p">current</span></div>
+<div class="ln">    Sonnet 5.5    <span class="m">claude-code</span>     <span class="m">subscription</span></div>
+<div class="ln">    Haiku 5.5     <span class="m">claude-code</span>     <span class="m">subscription</span></div>
+<div class="ln">    Opus 5.5      <span class="m">claude-oauth</span>    <span class="m">subscription</span></div>
+<div class="ln">    gpt-5.1       <span class="m">openrouter</span>      <span class="m">api key</span></div>
+<div class="ln">  <span class="m"><i>↑</i> <i>↓</i></span> choose   <span class="m">enter</span> switch                                                               <span class="m">esc</span> close</div>
+</div></div>
+<div class="note"><h2 id="f5">5. Slash palette</h2><p>Typing <code>/</code> opens the command list under the input; the status rows give way to it and come back when it closes. The selected row is marked with the prompt glyph and bold, the same convention the pickers already use.</p><p>Arguments are shown in gray beside each name. <code>/mode</code> is new: it sets the permission mode by name, the same thing shift+tab cycles.</p><p><b>Models go by their real names.</b> The picker, the status row, the welcome card and the Done card show "Opus 5.5" with the route in gray beside it, not the alias or the raw <code>claude-code:opus</code> spec. Other providers show their own model id. The display-name mapping is new data: today the alias only resolves to an id.</p><p class="size">100 columns each</p></div></section>
+<section aria-labelledby="f6">
+<div class="term" role="img" aria-label="Terminal mockup: 6. Narrow terminal" style="width:calc(67ch + 4ch + 2px)">
+<div class="ln">  <span class="a"><i>▸</i></span> <span class="a b">c2</span>  <span class="b">Refresh expired tokens in the session helper</span>       <span class="r">atomic</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="p b"><i>✓</i></span> <span class="d">s1</span> <span class="d">edit  </span> <span class="m">src/auth/session.py</span>                      <span class="r"><i>⟲</i></span> <span class="m">  40ms</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="p">1 match</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 47</span> <span class="m">  if token.expired:</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 48</span> <span class="dd"><i>−</i>     raise SessionExpired(token.user_id)</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 48</span> <span class="da">+     token = tokens.refresh(token)</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 49</span> <span class="da">+     store.put(session_id, token)</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="p b"><i>✓</i></span> <span class="d">s2</span> <span class="d">edit  </span> <span class="m">src/auth/tokens.py</span>                       <span class="r"><i>⟲</i></span> <span class="m">  38ms</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="p">1 match</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 31</span> <span class="dd"><i>−</i> if token.expired:</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="d"> 31</span> <span class="da">+ if token.expired and not token.refreshable:</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="a"><i>●</i></span> <span class="m">s3</span> shell  <span class="b">pytest tests/test_login.py -q</span>              <span class="m">  1.8s</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="m">exit 0, has "passed"</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="f"><u>│</u></span> <span class="m">tests/test_login.py .........</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="m"><i>○</i></span> <span class="m">s4</span> <span class="m">shell </span> <span class="m">pytest -q</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="m">exit 0, no "FAILED"</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="m"><i>○</i></span> <span class="m">s5</span> <span class="m">finish</span> <span class="m">Expired tokens refresh at login</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="m">final checks</span></div>
+<div class="ln"></div>
+<div class="ln">  <span class="a"><i>●</i></span> <span class="b">Running c2</span>  step 3 of 5   <span class="m">12.4s</span>                <span class="m">esc to interrupt</span></div>
+<div class="ln"><span class="f"><u>╭</u>─────────────────────────────────────────────────────────────────<u>╮</u></span></div>
+<div class="ln"><span class="f"><u>│</u></span> <span class="d"><i>›</i></span> <span class="cur"> </span><span class="d">Type to queue a follow-up</span>                                    <span class="f"><u>│</u></span></div>
+<div class="ln"><span class="f"><u>╰</u>─────────────────────────────────────────────────────────────────<u>╯</u></span></div>
+<div class="ln">  Opus 5.5   tokenly <span class="m">(</span><span class="r">fix/expired-refresh</span><span class="m">)</span> <span class="a"><i>▰</i><i>▰</i></span><span class="p"><i>▱</i><i>▱</i><i>▱</i></span> <span class="p">3 saved</span>   <span class="m">mode</span> <span class="b">ask</span></div>
+</div>
+<div class="note"><h2 id="f6">6. Narrow terminal</h2><p>At 68 columns each prediction drops to its own line under the target, so neither is cut short. Today, at this width, the target and the prediction would both be truncated to share one line.</p><p>The two status rows fold into one: short model name, folder, branch, savings, permission mode.</p><p class="size">68 columns, 24 rows</p></div>
+</section>
+<section aria-labelledby="f7"><div class="stack"><h3>plan (proposed, new)</h3><div class="term" role="img" aria-label="Terminal mockup: plan (proposed, new)" style="width:calc(99ch + 4ch + 2px)">
+<div class="ln"><span class="f"><u>╭</u>─</span> <span class="b">plan</span> <span class="m">read only</span> <span class="f">────────────────────────────────────────────────────────────────────────────────<u>╮</u></span></div>
+<div class="ln"><span class="f"><u>│</u></span> <span class="a b"><i>›</i></span> <span class="cur"> </span><span class="d">Describe a task, or type / for commands</span>                                                      <span class="f"><u>│</u></span></div>
+<div class="ln"><span class="f"><u>╰</u>─────────────────────────────────────────────────────────────────────────────────────────────────<u>╯</u></span></div>
+<div class="ln">  Opus 5.5 <span class="m">claude-code</span>   ~/code/tokenly <span class="m">(</span><span class="r">fix/expired-refresh</span><span class="m">)</span>                 <span class="m">mode</span> <span class="b">plan</span> <span class="m">(shift+tab)</span></div>
+<div class="ln">  <span class="b">plan</span>  Read only. Steps that change files or run commands with effects are refused. <span class="m">shift+tab</span> next</div>
+</div><h3>ask</h3><div class="term" role="img" aria-label="Terminal mockup: ask" style="width:calc(99ch + 4ch + 2px)">
+<div class="ln"><span class="f"><u>╭</u>─────────────────────────────────────────────────────────────────────────────────────────────────<u>╮</u></span></div>
+<div class="ln"><span class="f"><u>│</u></span> <span class="a b"><i>›</i></span> <span class="cur"> </span><span class="d">Describe a task, or type / for commands</span>                                                      <span class="f"><u>│</u></span></div>
+<div class="ln"><span class="f"><u>╰</u>─────────────────────────────────────────────────────────────────────────────────────────────────<u>╯</u></span></div>
+<div class="ln">  Opus 5.5 <span class="m">claude-code</span>   ~/code/tokenly <span class="m">(</span><span class="r">fix/expired-refresh</span><span class="m">)</span>                  <span class="m">mode</span> <span class="b">ask</span> <span class="m">(shift+tab)</span></div>
+<div class="ln">  <span class="b">ask</span>  Asks before any chain that changes files or runs a command with effects.      <span class="m">shift+tab</span> next</div>
+</div><h3>auto (the default)</h3><div class="term" role="img" aria-label="Terminal mockup: auto (the default)" style="width:calc(99ch + 4ch + 2px)">
+<div class="ln"><span class="f"><u>╭</u>─────────────────────────────────────────────────────────────────────────────────────────────────<u>╮</u></span></div>
+<div class="ln"><span class="f"><u>│</u></span> <span class="a b"><i>›</i></span> <span class="cur"> </span><span class="d">Describe a task, or type / for commands</span>                                                      <span class="f"><u>│</u></span></div>
+<div class="ln"><span class="f"><u>╰</u>─────────────────────────────────────────────────────────────────────────────────────────────────<u>╯</u></span></div>
+<div class="ln">  Opus 5.5 <span class="m">claude-code</span>   ~/code/tokenly <span class="m">(</span><span class="r">fix/expired-refresh</span><span class="m">)</span>                 <span class="m">mode</span> <span class="b">auto</span> <span class="m">(shift+tab)</span></div>
+<div class="ln">  <span class="b">auto</span>  Runs what it can undo. Asks only before steps that cannot be rolled back.    <span class="m">shift+tab</span> next</div>
+</div><h3>shift+tab from auto: confirm once per session</h3><div class="term" role="img" aria-label="Terminal mockup: shift+tab from auto: confirm once per session" style="width:calc(99ch + 4ch + 2px)">
+<div class="ln"><span class="x"><u>╭</u>─</span> <span class="s">! Switch to bypass?</span> <span class="x">───────────────────────────────────────────────────────────────────────────<u>╮</u></span></div>
+<div class="ln"><span class="x"><u>│</u></span> Prometheus will run every chain without asking, including steps that cannot be undone:          <span class="x"><u>│</u></span></div>
+<div class="ln"><span class="x"><u>│</u></span> <span class="c">git push</span>, deploys, <span class="c">kubectl</span>, anything matched by <span class="c">safety.irreversible</span>. File edits are still       <span class="x"><u>│</u></span></div>
+<div class="ln"><span class="x"><u>│</u></span> checkpointed. Meant for a sandbox or a throwaway branch.                                        <span class="x"><u>│</u></span></div>
+<div class="ln"><span class="x"><u>│</u></span>                                                                                                 <span class="x"><u>│</u></span></div>
+<div class="ln"><span class="x"><u>│</u></span> <span class="a"><i>›</i></span> <span class="a b">n</span>  <span class="b">Stay in auto</span>                                                                               <span class="x"><u>│</u></span></div>
+<div class="ln"><span class="x"><u>│</u></span>   <span class="a b">y</span>  Bypass until this session ends                                                             <span class="x"><u>│</u></span></div>
+<div class="ln"><span class="x"><u>╰</u>─────────────────────────────────────────────────────────────────────────────────────────────────<u>╯</u></span></div>
+<div class="ln">  <span class="m">press</span> y <span class="m">/</span> n<span class="m">, or <i>↑</i> <i>↓</i> and enter</span>                                                   <span class="m">esc stays in auto</span></div>
+<div class="ln">  Opus 5.5 <span class="m">claude-code</span>   ~/code/tokenly <span class="m">(</span><span class="r">fix/expired-refresh</span><span class="m">)</span>                 <span class="m">mode</span> <span class="b">auto</span> <span class="m">(shift+tab)</span></div>
+</div><h3>bypass</h3><div class="term" role="img" aria-label="Terminal mockup: bypass" style="width:calc(99ch + 4ch + 2px)">
+<div class="ln"><span class="x"><u>╭</u>─</span> <span class="s">! bypass</span> <span class="x">runs everything without asking</span> <span class="x">───────────────────────────────────────────────────────<u>╮</u></span></div>
+<div class="ln"><span class="x"><u>│</u></span> <span class="a b"><i>›</i></span> <span class="cur"> </span><span class="d">Describe a task, or type / for commands</span>                                                      <span class="x"><u>│</u></span></div>
+<div class="ln"><span class="x"><u>╰</u>─────────────────────────────────────────────────────────────────────────────────────────────────<u>╯</u></span></div>
+<div class="ln">  Opus 5.5 <span class="m">claude-code</span>   ~/code/tokenly <span class="m">(</span><span class="r">fix/expired-refresh</span><span class="m">)</span>                  <span class="s">! bypass</span> <span class="m">(shift+tab)</span></div>
+<div class="ln">  <span class="s">! bypass</span>  Never asks, even for steps that cannot be undone.                        <span class="m">shift+tab</span> next</div>
+</div></div>
+<div class="note"><h2 id="f7">7. Permission modes</h2><p>Shift+tab cycles plan, ask, auto, bypass. The mode is always on the first status row. When it changes, the second row describes the new mode for a few seconds, then goes back to the ledger.</p><p><b>plan</b> is proposed and new: read only, steps that change anything are refused before they run. Say yes or no to it. <b>ask</b> is <code>ask-mutating</code>, <b>auto</b> is <code>ask-irreversible</code> (today's default), <b>bypass</b> is <code>autonomous</code>.</p><p><b>Bypass looks hot.</b> It is the only mode drawn in flare, with a <code>!</code> and the word, and it recolors and titles the input frame for as long as it is on. Plan also titles the frame, in plain text. Ask and auto leave the frame alone.</p><p><b>Entering bypass asks once per session.</b> The prompt replaces the input, and the safe answer is preselected.</p><p><b>New plumbing.</b> The mode is read from config at startup today. Switching at runtime, the plan mode, the bypass confirmation and <code>/mode</code> all need wiring.</p><p class="size">100 columns each</p></div></section>
+<section aria-labelledby="f8" class="wide"><div class="pair"><div><h3>A. Speaker mark (used in every frame above)</h3><div class="term" role="img" aria-label="Terminal mockup: A. Speaker mark (used in every frame above)" style="width:calc(64ch + 4ch + 2px)">
+<div class="ln"><span class="a b"><i>›</i></span> <span class="b">Users with an expired session token get logged out</span></div>
+<div class="ln">  <span class="b">instead of refreshed. Fix it.</span></div>
+<div class="ln"></div>
+<div class="ln"><span class="a"><i>▲</i></span> I'll reproduce the logout first, then read the expiry</div>
+<div class="ln">  check in the session helper.</div>
+<div class="ln"></div>
+<div class="ln">  <span class="a"><i>▸</i></span> <span class="a">c1</span>  <span class="m">Reproduce the logout and read the expiry check</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="m"><i>◆</i></span> <span class="d">s1</span> <span class="d">shell </span> <span class="m">pytest tests/test_login.py -q</span>           <span class="m">  1.9s</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="m"><i>→</i> model, 23 lines</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="m"><i>◆</i></span> <span class="d">s2</span> <span class="d">read  </span> <span class="m">src/auth/session.py:30-72</span>               <span class="m">   8ms</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="m"><i>→</i> model, 43 lines</span></div>
+<div class="ln">  <span class="f"><u>╰</u></span> <span class="p b">2/2 as expected</span> <span class="f"><i>·</i></span> <span class="p">1 turn saved</span> <span class="f"><i>·</i></span> <span class="m">1.9s</span></div>
+<div class="ln"></div>
+<div class="ln"><span class="a"><i>▲</i></span> <span class="c">load_session</span> raises on an expired token and never</div>
+<div class="ln">  calls <span class="c">tokens.refresh</span>. I'll refresh inside the helper,</div>
+<div class="ln">  then run the login tests and the full suite.</div>
+<div class="ln"></div>
+<div class="ln">  <span class="a"><i>▸</i></span> <span class="a b">c2</span>  <span class="b">Refresh expired tokens in the session helper</span>    <span class="r">atomic</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="p b"><i>✓</i></span> <span class="d">s1</span> <span class="d">edit  </span> <span class="m">src/auth/session.py</span>                   <span class="r"><i>⟲</i></span> <span class="m">  40ms</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="p">1 match</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="a"><i>●</i></span> <span class="m">s2</span> shell  <span class="b">pytest tests/test_login.py -q</span>           <span class="m">  1.8s</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="m">exit 0, has "passed"</span></div>
+</div></div><div><h3>B. Ember bar down the block</h3><div class="term" role="img" aria-label="Terminal mockup: B. Ember bar down the block" style="width:calc(64ch + 4ch + 2px)">
+<div class="ln"><span class="a b"><i>›</i></span> <span class="b">Users with an expired session token get logged out</span></div>
+<div class="ln">  <span class="b">instead of refreshed. Fix it.</span></div>
+<div class="ln"></div>
+<div class="ln"><span class="a"><u>│</u></span> I'll reproduce the logout first, then read the expiry</div>
+<div class="ln"><span class="a"><u>│</u></span> check in the session helper.</div>
+<div class="ln"></div>
+<div class="ln">  <span class="a"><i>▸</i></span> <span class="a">c1</span>  <span class="m">Reproduce the logout and read the expiry check</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="m"><i>◆</i></span> <span class="d">s1</span> <span class="d">shell </span> <span class="m">pytest tests/test_login.py -q</span>           <span class="m">  1.9s</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="m"><i>→</i> model, 23 lines</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="m"><i>◆</i></span> <span class="d">s2</span> <span class="d">read  </span> <span class="m">src/auth/session.py:30-72</span>               <span class="m">   8ms</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="m"><i>→</i> model, 43 lines</span></div>
+<div class="ln">  <span class="f"><u>╰</u></span> <span class="p b">2/2 as expected</span> <span class="f"><i>·</i></span> <span class="p">1 turn saved</span> <span class="f"><i>·</i></span> <span class="m">1.9s</span></div>
+<div class="ln"></div>
+<div class="ln"><span class="a"><u>│</u></span> <span class="c">load_session</span> raises on an expired token and never</div>
+<div class="ln"><span class="a"><u>│</u></span> calls <span class="c">tokens.refresh</span>. I'll refresh inside the helper,</div>
+<div class="ln"><span class="a"><u>│</u></span> then run the login tests and the full suite.</div>
+<div class="ln"></div>
+<div class="ln">  <span class="a"><i>▸</i></span> <span class="a b">c2</span>  <span class="b">Refresh expired tokens in the session helper</span>    <span class="r">atomic</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="p b"><i>✓</i></span> <span class="d">s1</span> <span class="d">edit  </span> <span class="m">src/auth/session.py</span>                   <span class="r"><i>⟲</i></span> <span class="m">  40ms</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="p">1 match</span></div>
+<div class="ln">  <span class="f"><u>│</u></span> <span class="a"><i>●</i></span> <span class="m">s2</span> shell  <span class="b">pytest tests/test_login.py -q</span>           <span class="m">  1.8s</span></div>
+<div class="ln">  <span class="f"><u>│</u></span>             <span class="m">exit 0, has "passed"</span></div>
+</div></div></div>
+<div class="note"><h2 id="f8">8. Model prose: two treatments</h2><p>The same scrollback drawn two ways, so you can pick. Both keep the receded rail.</p><p><b>A, speaker mark</b> (recommended, used above). One ember flame mark where each prose block starts; wrapped lines hang under the text. It costs nothing in width after the first two cells, copies cleanly, and survives a resize.</p><p><b>B, ember bar.</b> A bar on every line of the block. It is louder and shows where long blocks end, but it sits beside the rail spine and competes with it, lands in copied text on every line, and breaks if the terminal reflows.</p><p class="size">65 columns each</p></div></section>
+<section class="wide"><div class="note"><h2>New theme roles</h2>
+<p>Two roles are added, both for diffs. Everything else reuses the ember palette as it is, and nothing paints a background.</p>
+<table><tr><th>Role</th><th>Hex</th><th>On #0C0C0C</th><th>On #1E1E1E</th><th>On #282C34</th><th>Without color</th></tr>
+<tr><td><span class="sw" style="background:#A9C77D"></span>diff_add (sage)</td><td><code>#A9C77D</code></td><td>10.4</td><td>8.9</td><td>7.4</td><td>+ sign, bold in mono</td></tr>
+<tr><td><span class="sw" style="background:#E08E7B"></span>diff_del (clay)</td><td><code>#E08E7B</code></td><td>7.8</td><td>6.6</td><td>5.5</td><td>− sign, dim in mono</td></tr></table>
+</div></section>
+</main><script>
+const map={'○':'o','●':'*','✓':'+','◆':'#','✗':'x','↩':'<','–':'-','⟲':'@','▸':'>','›':'>','✎':'*','↑':'^','↓':'v','▰':'#','▱':'.',
+'╭':'+','╮':'+','╰':'+','╯':'+','─':'-','│':'|','…':'~','·':'.','→':'>','▲':'^','−':'-'};
+const box=/[─-╿]/g;const glyphs=[...document.querySelectorAll('.term i,.term u')];glyphs.forEach(g=>g.dataset.u=g.textContent);
+const texts=[];const tw=document.createTreeWalker(document.querySelector('main'),NodeFilter.SHOW_TEXT);for(let n;n=tw.nextNode();){if(n.parentElement.closest('.term')&&box.test(n.data)){texts.push([n,n.data])}box.lastIndex=0}
+function press(b,on){b.setAttribute('aria-pressed',on)}
+document.getElementById('mono').onclick=e=>{const on=document.body.classList.toggle('mono');press(e.currentTarget,on)};
+document.getElementById('ascii').onclick=e=>{const on=e.currentTarget.getAttribute('aria-pressed')!=='true';press(e.currentTarget,on);
+glyphs.forEach(g=>g.textContent=on?(map[g.dataset.u]||'?'):g.dataset.u);texts.forEach(([n,d])=>n.data=on?d.replace(box,c=>map[c]||'+'):d)};
+</script></body></html>
