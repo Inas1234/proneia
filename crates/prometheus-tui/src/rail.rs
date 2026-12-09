@@ -30,6 +30,42 @@ pub const SURPRISE_FLASH: Duration = Duration::from_millis(900);
 pub const MAX_RAIL_WIDTH: usize = 112;
 /// Lines of live output kept per running step.
 const TAIL_KEEP: usize = 12;
+/// Diff rows (context, removed and added) shown under an edit step.
+pub const DIFF_MAX_LINES: usize = 8;
+/// Common lines kept as context on each side of a diff.
+const DIFF_CONTEXT: usize = 2;
+
+/// An edit as removed and added lines, with the lines both sides share
+/// pulled out as context.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EditDiff {
+    pub removed: Vec<String>,
+    pub added: Vec<String>,
+    pub context_before: Vec<String>,
+    pub context_after: Vec<String>,
+}
+
+/// Diff `find` against `replace`: common leading and trailing lines become
+/// context, the rest removed and added. `\r` is stripped.
+pub fn edit_diff(find: &str, replace: &str) -> EditDiff {
+    let clean = |s: &str| -> Vec<String> {
+        s.replace('\r', "").lines().map(str::to_owned).collect()
+    };
+    let (f, r) = (clean(find), clean(replace));
+    let lead = f.iter().zip(&r).take_while(|(a, b)| a == b).count();
+    let trail = f[lead..]
+        .iter()
+        .rev()
+        .zip(r[lead..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    EditDiff {
+        context_before: f[..lead].to_vec(),
+        removed: f[lead..f.len() - trail].to_vec(),
+        added: r[lead..r.len() - trail].to_vec(),
+        context_after: f[f.len() - trail..].to_vec(),
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StepState {
@@ -65,6 +101,12 @@ pub struct StepView {
     pub failures: Vec<(String, String)>,
     pub effect: Option<SideEffect>,
     pub output_lines: Option<usize>,
+    /// What an `edit` step changes, shown under it.
+    pub diff: Option<EditDiff>,
+    /// File line of the edit's first `find` line, once the executor found it.
+    pub line: Option<u32>,
+    /// `new file, 3 lines` for a `write` step.
+    pub write_info: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -205,6 +247,13 @@ impl ChainView {
         }
     }
 
+    /// The executor found where an edit's `find` text starts.
+    pub fn edit_located(&mut self, step_id: &str, line: u32) {
+        if let Some(s) = self.step_mut(step_id) {
+            s.line = Some(line);
+        }
+    }
+
     pub fn rolled_back(&mut self, description: &str) {
         self.rollback = Some(sanitize(description));
     }
@@ -276,7 +325,7 @@ impl ChainView {
             out.extend(self.render_step(step, &cols, theme, now, opts));
         }
         if let Some(rb) = &self.rollback {
-            let l = indent(4)
+            let l = indent(2)
                 .push(g.rollback, theme.style(Role::Rewind))
                 .push(" ", Style::PLAIN);
             out.extend(wrap_text(
@@ -284,7 +333,7 @@ impl ChainView {
                 theme.style(Role::Rewind),
                 width,
                 &l,
-                &indent(6),
+                &rail(theme, 4),
             ));
         }
         if let Some(summary) = self.summary_line(theme, width) {
@@ -356,7 +405,7 @@ impl ChainView {
             _ => theme.style(Role::Muted),
         };
 
-        let mut line = indent(4).push(glyph, gstyle).push(" ", Style::PLAIN);
+        let mut line = rail(theme, 4).push(glyph, gstyle).push(" ", Style::PLAIN);
         line.add(pad(&s.id, cols.id), id_st);
         line.add(" ", Style::PLAIN);
         line.add(
@@ -384,7 +433,7 @@ impl ChainView {
         }
         lines.push(line);
         if !cols.inline_pred && opts.predicates && !pred_text.is_empty() {
-            let mut l = indent(cols.prefix);
+            let mut l = rail(theme, cols.prefix);
             l.add(
                 truncate_str(
                     &pred_text,
@@ -396,7 +445,14 @@ impl ChainView {
             lines.push(l);
         }
 
-        // Expected vs got, under a surprise: a small table under the target.
+        if !out_of_play {
+            lines.extend(s.diff_rows(cols, theme));
+            if let Some(info) = &s.write_info {
+                lines.push(rail(theme, cols.prefix).push(info.clone(), theme.style(Role::Muted)));
+            }
+        }
+
+        // Expected vs got, under a surprise: stacked under the target.
         if s.state == StepState::Surprised {
             lines.extend(self.failure_table(s, cols, theme, cols.avail));
         }
@@ -409,7 +465,7 @@ impl ChainView {
             }
             let skip = tail.len().saturating_sub(opts.tail_lines);
             for t in &tail[skip..] {
-                let l = indent(cols.prefix)
+                let l = rail(theme, cols.prefix)
                     .push(g.tail, theme.style(Role::Faint))
                     .push(" ", Style::PLAIN);
                 let room = cols.avail.saturating_sub(cols.prefix + 2);
@@ -445,54 +501,26 @@ impl ChainView {
         if fails.is_empty() {
             return out;
         }
-        let exp_w = fails
-            .iter()
-            .map(|(e, _)| str_width(e))
-            .max()
-            .unwrap_or(0)
-            .min(28);
-        let label_w = 9; // "expected "
-        let got_col = cols.prefix + label_w + exp_w + 2 + 4;
-        let side_by_side = width.saturating_sub(got_col) >= 18;
-        for (i, (exp, got)) in fails.iter().enumerate() {
+        let label_w = 10; // "expected  " and "got       "
+        let col = cols.prefix + label_w;
+        let room = width.saturating_sub(col);
+        for (exp, got) in &fails {
             let first_got = got.first().cloned().unwrap_or_else(|| "(no output)".into());
-            let mut l =
-                indent(cols.prefix).push(pad(if i == 0 { "expected" } else { "" }, label_w), muted);
-            if side_by_side {
-                l.add(
-                    pad(&truncate_str(exp, exp_w, g.ellipsis), exp_w),
-                    theme.style(Role::Text),
-                );
-                l.add("  ", Style::PLAIN);
-                l.add(if i == 0 { "got " } else { "    " }, muted);
-                l.add(
-                    truncate_str(&first_got, width.saturating_sub(got_col), g.ellipsis),
-                    theme.style(Role::Surprise),
-                );
-                out.push(l);
-            } else {
-                let room = width.saturating_sub(cols.prefix + label_w);
-                l.add(truncate_str(exp, room, g.ellipsis), theme.style(Role::Text));
-                out.push(l);
-                let gl = indent(cols.prefix).push(pad("got", label_w), muted);
-                out.push(gl.push(
-                    truncate_str(&first_got, room, g.ellipsis),
-                    theme.style(Role::Surprise),
-                ));
-            }
+            let mut l = rail(theme, cols.prefix).push(pad("expected", label_w), muted);
+            l.add(truncate_str(exp, room, g.ellipsis), theme.style(Role::Text));
+            out.push(l);
+            let mut l = rail(theme, cols.prefix).push(pad("got", label_w), muted);
+            l.add(
+                truncate_str(&first_got, room, g.ellipsis),
+                theme.style(Role::Surprise),
+            );
+            out.push(l);
         }
-        // With a single failed predicate there is room for more of what came out.
+        // With a single failed predicate there is room for more of what came
+        // out, hanging under the value.
         if fails.len() == 1 {
-            let col = if side_by_side {
-                got_col
-            } else {
-                cols.prefix + label_w
-            };
             for extra in fails[0].1.iter().skip(1).take(2) {
-                out.push(indent(col).push(
-                    truncate_str(extra, width.saturating_sub(col), g.ellipsis),
-                    muted,
-                ));
+                out.push(rail(theme, col).push(truncate_str(extra, room, g.ellipsis), muted));
             }
         }
         out
@@ -504,7 +532,9 @@ impl ChainView {
         let n = self.steps.len();
         let held = self.steps.iter().filter(|s| s.held).count();
         let sep = format!(" {} ", g.sep);
-        let mut l = indent(4);
+        let mut l = indent(2)
+            .push(g.spine_end, theme.style(Role::Faint))
+            .push(" ", Style::PLAIN);
         let dur = self.duration_ms.map(fmt_duration).unwrap_or_default();
         let saved = match self.turns_saved {
             0 => String::new(),
@@ -701,7 +731,87 @@ impl StepView {
             failures: Vec::new(),
             effect: None,
             output_lines: None,
+            diff: match &step.action {
+                Action::Edit { find, replace, .. } => Some(edit_diff(find, replace)),
+                _ => None,
+            },
+            line: None,
+            write_info: match &step.action {
+                Action::Write { content, .. } => {
+                    let n = content.lines().count();
+                    Some(format!("new file, {n} line{}", if n == 1 { "" } else { "s" }))
+                }
+                _ => None,
+            },
         }
+    }
+
+    /// The diff under an edit step: context, removals, additions, capped.
+    fn diff_rows(&self, cols: &Columns, theme: &Theme) -> Vec<Line> {
+        let (Some(d), g) = (&self.diff, theme.glyphs) else {
+            return Vec::new();
+        };
+        enum Sign {
+            Ctx,
+            Del,
+            Add,
+        }
+        let first = self.line;
+        let before_n = d.context_before.len();
+        let keep_b = before_n.min(DIFF_CONTEXT);
+        let n0 = first.map(|l| l + before_n as u32);
+        let mut rows: Vec<(Option<u32>, Sign, &str)> = Vec::new();
+        for (j, t) in d.context_before[before_n - keep_b..].iter().enumerate() {
+            let num = first.map(|l| l + (before_n - keep_b + j) as u32);
+            rows.push((num, Sign::Ctx, t));
+        }
+        for (i, t) in d.removed.iter().enumerate() {
+            rows.push((n0.map(|n| n + i as u32), Sign::Del, t));
+        }
+        for (i, t) in d.added.iter().enumerate() {
+            rows.push((n0.map(|n| n + i as u32), Sign::Add, t));
+        }
+        for (j, t) in d.context_after.iter().take(DIFF_CONTEXT).enumerate() {
+            let num = n0.map(|n| n + (d.removed.len() + j) as u32);
+            rows.push((num, Sign::Ctx, t));
+        }
+        if rows.iter().all(|(_, s, _)| matches!(s, Sign::Ctx)) {
+            return Vec::new();
+        }
+        let nw = rows
+            .iter()
+            .filter_map(|(n, _, _)| n.map(|n| n.to_string().len()))
+            .max()
+            .unwrap_or(0);
+        let num_w = if nw > 0 { nw + 1 } else { 0 };
+        let room = cols.avail.saturating_sub(cols.prefix + num_w + 2);
+        let total = rows.len();
+        let mut out = Vec::new();
+        for (num, sign, text) in rows.into_iter().take(DIFF_MAX_LINES) {
+            let (sg, role) = match sign {
+                Sign::Ctx => (" ", Role::Muted),
+                Sign::Del => (g.diff_del, Role::DiffDel),
+                Sign::Add => (g.diff_add, Role::DiffAdd),
+            };
+            let mut l = rail(theme, cols.prefix);
+            if let Some(n) = num {
+                l.add(format!("{n:>nw$} "), theme.style(Role::Faint));
+            }
+            l.add(format!("{sg} "), theme.style(role));
+            let text = sanitize(&text.replace('\t', "    "));
+            l.add(truncate_str(&text, room, g.ellipsis), theme.style(role));
+            out.push(l);
+        }
+        if total > DIFF_MAX_LINES {
+            let more = total - DIFF_MAX_LINES;
+            out.push(
+                rail(theme, cols.prefix + num_w + 2).push(
+                    format!("{} {more} more line{}", g.ellipsis, if more == 1 { "" } else { "s" }),
+                    theme.style(Role::Muted),
+                ),
+            );
+        }
+        out
     }
 
     fn push_output(&mut self, text: &str) {
@@ -830,6 +940,13 @@ fn pad(s: &str, w: usize) -> String {
     } else {
         format!("{s}{}", " ".repeat(w - sw))
     }
+}
+
+/// An empty rail row: the faint spine at column 2, padded out to `col`.
+fn rail(theme: &Theme, col: usize) -> Line {
+    let mut l = indent(2).push(theme.glyphs.spine, theme.style(Role::Faint));
+    l.pad_to(col);
+    l
 }
 
 fn one_line(s: &str) -> String {
@@ -1033,13 +1150,15 @@ mod tests {
         assert!(out[0].chars().count() >= rail_w.saturating_sub(8));
         assert_eq!(
             out[1],
-            "    ○ s1 edit   src/auth/session.py            1 match"
+            "  │ ○ s1 edit   src/auth/session.py            1 match"
         );
+        assert_eq!(out[2], "  │             − a");
+        assert_eq!(out[3], "  │             + b");
         assert_eq!(
-            out[2],
-            "    ○ s2 shell  pytest tests/test_login.py -q  exit 0, has \"passed\""
+            out[4],
+            "  │ ○ s2 shell  pytest tests/test_login.py -q  exit 0, has \"passed\""
         );
-        assert_eq!(out.len(), 5);
+        assert_eq!(out.len(), 7);
         for l in v.render(&theme(), 80, now, RailOpts::default()) {
             assert!(l.width() <= 80);
         }
@@ -1065,11 +1184,11 @@ mod tests {
             t0 + Duration::from_millis(2300),
             RailOpts::default(),
         ));
-        assert!(out[1].starts_with("    ✓ s1 edit"), "{}", out[1]);
+        assert!(out[1].starts_with("  │ ✓ s1 edit"), "{}", out[1]);
         assert!(out[1].ends_with("⟲   0.1s"), "{}", out[1]);
-        assert!(out[2].ends_with("2.3s"), "{}", out[2]);
-        assert_eq!(out[3].trim(), "│ collecting ...");
-        assert_eq!(out[4].trim(), "│ tests/test_login.py ..");
+        assert!(out[4].ends_with("2.3s"), "{}", out[4]);
+        assert!(out[5].ends_with("│ collecting ..."), "{}", out[5]);
+        assert!(out[6].ends_with("│ tests/test_login.py .."), "{}", out[6]);
     }
 
     #[test]
@@ -1113,18 +1232,19 @@ mod tests {
             t0 + Duration::from_secs(5),
             RailOpts::default(),
         ));
-        assert!(out[1].starts_with("    ↩ s1"), "{}", out[1]);
+        assert!(out[1].starts_with("  │ ↩ s1"), "{}", out[1]);
         assert!(out[1].ends_with("undone"), "{}", out[1]);
-        assert!(out[3].starts_with("    ✗ s3"));
-        assert_eq!(out[4].trim(), "expected exit 0  got exit 1");
+        assert!(out[3].starts_with("  │ ✗ s3"));
+        assert!(out[4].ends_with("expected  exit 0"), "{}", out[4]);
+        assert!(out[5].ends_with("got       exit 1"), "{}", out[5]);
         assert_eq!(
-            out[5].trim(),
+            out[6].trim_start_matches([' ', '│']).trim(),
             "1 failed: test_api.py::test_refresh_rate_limit"
         );
-        assert!(out[6].starts_with("    – s4"), "{}", out[6]);
-        assert_eq!(out[7].trim(), "↩ restored to before s1 (atomic chain)");
+        assert!(out[7].starts_with("  │ – s4"), "{}", out[7]);
+        assert_eq!(out[8], "  ↩ restored to before s1 (atomic chain)");
         assert_eq!(
-            out[8].trim(),
+            out[9].trim_start_matches([' ', '╰']).trim(),
             "2/4 as expected · surprise at s3 · 2 turns saved · back to the model · 9.4s"
         );
         // the failure is listed once even though it arrived twice
@@ -1137,8 +1257,8 @@ mod tests {
         let v = ChainView::new("c2", &chain(), now);
         let lines = v.render(&theme(), 44, now, RailOpts::default());
         let out = texts(&lines);
-        assert_eq!(out[1], "    ○ s1 edit   src/auth/session…");
-        assert_eq!(out[2].trim(), "1 match");
+        assert_eq!(out[1], "  │ ○ s1 edit   src/auth/session…");
+        assert_eq!(out[2].trim_start_matches([' ', '│']).trim(), "1 match");
         assert!(lines.iter().all(|l| l.width() <= 44));
     }
 
@@ -1148,6 +1268,195 @@ mod tests {
         let v = ChainView::new("c2", &chain(), now);
         for w in [10, 20, 30, 50, 79, 200] {
             for l in v.render(&theme(), w, now, RailOpts::default()) {
+                assert!(l.width() <= w, "width {w}: {:?}", l.plain_text());
+            }
+        }
+    }
+
+    fn edit_chain(find: &str, replace: &str) -> Chain {
+        let v = serde_json::json!({"note":"n","atomic":true,"steps":[
+            {"id":"s1","do":"edit","path":"src/auth/session.py","find":find,"replace":replace,"expect":{"applied":1}},
+            {"id":"s2","do":"shell","cmd":"pytest -q","expect":{"exit":0}}]});
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn finished_clean(v: &mut ChainView, t0: Instant) {
+        v.step_finished(&report("s1", StepStatus::Passed, 100), t0);
+        v.step_finished(&report("s2", StepStatus::Passed, 200), t0);
+        v.finish(&ChainReport {
+            chain_id: "c2".into(),
+            note: String::new(),
+            atomic: true,
+            steps: vec![
+                report("s1", StepStatus::Passed, 100),
+                report("s2", StepStatus::Passed, 200),
+            ],
+            outcome: ChainOutcome::Clean,
+            duration_ms: 300,
+            model_text: String::new(),
+        });
+    }
+
+    fn col2(s: &str) -> char {
+        s.chars().nth(2).unwrap_or(' ')
+    }
+
+    #[test]
+    fn spine_runs_from_header_to_summary() {
+        let t0 = Instant::now();
+        let mut v = ChainView::new("c2", &chain(), t0);
+        finished_clean(&mut v, t0);
+        let out = texts(&v.render(&theme(), 80, t0, RailOpts::default()));
+        let last = out.len() - 1;
+        for row in &out[1..last] {
+            assert_eq!(col2(row), '│', "{row:?}");
+        }
+        assert_eq!(col2(&out[last]), '╰', "{:?}", out[last]);
+        assert!(out[last].starts_with("  ╰ "), "{:?}", out[last]);
+    }
+
+    #[test]
+    fn running_chain_spine_stays_open() {
+        let t0 = Instant::now();
+        let mut v = ChainView::new("c2", &chain(), t0);
+        v.step_started("s1", t0);
+        let out = texts(&v.render(&theme(), 80, t0, RailOpts::default()));
+        assert!(out.iter().all(|r| !r.contains('╰')));
+        for row in &out[1..] {
+            assert_eq!(col2(row), '│', "{row:?}");
+        }
+    }
+
+    #[test]
+    fn rollback_sits_on_spine() {
+        let t0 = Instant::now();
+        let mut v = ChainView::new("c2", &chain(), t0);
+        v.rolled_back("restored to before s1");
+        let out = texts(&v.render(&theme(), 80, t0, RailOpts::default()));
+        let rb = out.iter().find(|r| r.contains("restored")).unwrap();
+        assert_eq!(col2(rb), '↩', "{rb:?}");
+    }
+
+    #[test]
+    fn ascii_spine_uses_pipe_and_backtick() {
+        let t0 = Instant::now();
+        let th = Theme::builtin("ember", ColorDepth::None, &Glyphs::ASCII);
+        let mut v = ChainView::new("c2", &chain(), t0);
+        finished_clean(&mut v, t0);
+        let out = texts(&v.render(&th, 80, t0, RailOpts::default()));
+        assert_eq!(col2(&out[1]), '|');
+        assert_eq!(col2(out.last().unwrap()), '`');
+    }
+
+    const FIND: &str = "if token.expired:\n    raise TokenExpired";
+    const REPL: &str = "if token.expired:\n    token = refresh()\n    store.put(token)";
+
+    #[test]
+    fn edit_diff_splits_context() {
+        let d = edit_diff("a\r\nb\nc", "a\nB\nB2\nc");
+        assert_eq!(d.context_before, vec!["a"]);
+        assert_eq!(d.context_after, vec!["c"]);
+        assert_eq!(d.removed, vec!["b"]);
+        assert_eq!(d.added, vec!["B", "B2"]);
+    }
+
+    #[test]
+    fn edit_diff_renders_with_line_numbers() {
+        let t0 = Instant::now();
+        let mut v = ChainView::new("c2", &edit_chain(FIND, REPL), t0);
+        v.edit_located("s1", 47);
+        let out = texts(&v.render(&theme(), 100, t0, RailOpts::default()));
+        let i = out.iter().position(|r| r.contains("47   if token.expired:")).unwrap();
+        assert!(out[i + 1].contains("48 −     raise TokenExpired"), "{:?}", out[i + 1]);
+        assert!(out[i + 2].contains("48 +     token = refresh()"), "{:?}", out[i + 2]);
+        assert!(out[i + 3].contains("49 +     store.put(token)"), "{:?}", out[i + 3]);
+        // diff rows hang at the target column
+        let cpos = |r: &str, pat: &str| r[..r.find(pat).unwrap()].chars().count();
+        assert_eq!(cpos(&out[i], "47"), cpos(&out[1], "src/auth"));
+    }
+
+    #[test]
+    fn edit_diff_without_location_has_no_numbers() {
+        let t0 = Instant::now();
+        let v = ChainView::new("c2", &edit_chain(FIND, REPL), t0);
+        let out = texts(&v.render(&theme(), 100, t0, RailOpts::default()));
+        assert!(out.iter().any(|r| r.contains("− ") && r.contains("raise TokenExpired")));
+        assert!(out.iter().all(|r| !r.contains("47") && !r.contains("48")));
+        assert!(out.iter().any(|r| r.contains("+     token = refresh()")));
+    }
+
+    #[test]
+    fn diff_is_capped() {
+        let t0 = Instant::now();
+        let repl: Vec<String> = (0..19).map(|i| format!("line{i}")).collect();
+        let mut v = ChainView::new("c2", &edit_chain("old", &repl.join("\n")), t0);
+        v.edit_located("s1", 10);
+        let out = texts(&v.render(&theme(), 100, t0, RailOpts::default()));
+        let signed = out.iter().filter(|r| r.contains(" − ") || r.contains(" + ")).count();
+        assert_eq!(signed, DIFF_MAX_LINES);
+        assert!(out.iter().any(|r| r.contains("… 12 more lines")), "{out:#?}");
+    }
+
+    #[test]
+    fn crlf_is_stripped() {
+        let d = edit_diff("a\r\nb\r\n", "a\r\nc\r\n");
+        assert!(d.removed.iter().chain(&d.added).all(|l| !l.contains('\r')));
+        assert_eq!(d.removed, vec!["b"]);
+    }
+
+    #[test]
+    fn undone_edit_drops_diff() {
+        let t0 = Instant::now();
+        let mut v = ChainView::new("c2", &edit_chain(FIND, REPL), t0);
+        v.step_finished(&report("s1", StepStatus::RolledBack, 10), t0);
+        let out = texts(&v.render(&theme(), 100, t0, RailOpts::default()));
+        assert!(out.iter().all(|r| !r.contains("raise TokenExpired")));
+        let mut v = ChainView::new("c2", &edit_chain(FIND, REPL), t0);
+        v.step_finished(&report("s1", StepStatus::Skipped, 0), t0);
+        let out = texts(&v.render(&theme(), 100, t0, RailOpts::default()));
+        assert!(out.iter().all(|r| !r.contains("raise TokenExpired")));
+    }
+
+    #[test]
+    fn write_step_shows_line_count() {
+        let t0 = Instant::now();
+        let c: Chain = serde_json::from_value(serde_json::json!({"note":"n","steps":[
+            {"id":"s1","do":"write","path":"a.txt","content":"x\ny\nz\n"}]}))
+        .unwrap();
+        let v = ChainView::new("c2", &c, t0);
+        let out = texts(&v.render(&theme(), 100, t0, RailOpts::default()));
+        assert!(out.iter().any(|r| r.contains("new file, 3 lines")), "{out:#?}");
+    }
+
+    #[test]
+    fn surprise_stacks_expected_and_got() {
+        let t0 = Instant::now();
+        let mut v = ChainView::new("c2", &chain(), t0);
+        let mut r3 = report("s3", StepStatus::Surprised, 6800);
+        r3.predicates = vec![PredicateResult::fail("exit", "exit 0", "exit 1")];
+        v.step_finished(&r3, t0);
+        v.surprise("s3", "exit 0", "exit 1\n1 failed: test_api\nsecond detail", t0);
+        let out = texts(&v.render(&theme(), 100, t0, RailOpts::default()));
+        let i = out.iter().position(|r| r.contains("expected  exit 0")).unwrap();
+        assert!(out[i + 1].contains("got       exit 1"), "{:?}", out[i + 1]);
+        let col = out[i].find("exit 0").unwrap();
+        assert_eq!(out[i + 1].find("exit 1").unwrap(), col);
+        assert_eq!(out[i + 2].find("1 failed").unwrap(), col);
+        assert_eq!(out[i + 3].find("second detail").unwrap(), col);
+    }
+
+    #[test]
+    fn narrow_rail_with_diff_never_overflows() {
+        let t0 = Instant::now();
+        let mut v = ChainView::new("c2", &edit_chain(FIND, REPL), t0);
+        v.edit_located("s1", 1047);
+        let mut r2 = report("s2", StepStatus::Surprised, 10);
+        r2.predicates = vec![PredicateResult::fail("exit", "exit 0", "exit 1")];
+        v.step_finished(&r2, t0);
+        v.surprise("s2", "exit 0", "exit 1\nsome long detail line that goes on and on", t0);
+        v.rolled_back("restored to before s1 with a rather long description of it all");
+        for w in [40, 68, 100] {
+            for l in v.render(&theme(), w, t0, RailOpts::default()) {
                 assert!(l.width() <= w, "width {w}: {:?}", l.plain_text());
             }
         }

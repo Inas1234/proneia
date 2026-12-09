@@ -511,7 +511,16 @@ impl App {
                 }
                 self.last_echo = None;
             }
-            Event::EditLocated { .. } | Event::PermissionModeChanged { .. } => {}
+            Event::EditLocated {
+                chain_id,
+                step_id,
+                line,
+            } => {
+                if let Some(c) = self.chain_for(&chain_id) {
+                    c.edit_located(&step_id, line);
+                }
+            }
+            Event::PermissionModeChanged { .. } => {}
             Event::TurnStarted { turn } => {
                 self.flush_stream();
                 self.stream = Stream::default();
@@ -1835,6 +1844,12 @@ pub fn savings_bar(t: &Theme, used: u32, saved: u32, cells: usize) -> Line {
     if total == 0 || cells == 0 {
         return l;
     }
+    // Small counts get one cell per model call.
+    if (total as usize) <= cells.min(16) {
+        l.add(t.glyphs.bar_used.repeat(used as usize), t.style(Role::Accent));
+        l.add(t.glyphs.bar_saved.repeat(saved as usize), t.style(Role::Pass));
+        return l;
+    }
     let mut used_cells = ((used as f64 / total as f64) * cells as f64).round() as usize;
     used_cells = used_cells.clamp(1, cells);
     if saved > 0 && used_cells == cells {
@@ -2396,8 +2411,17 @@ mod tests {
     fn savings_bar_splits_cells() {
         let t = Theme::builtin("ember", ColorDepth::None, &Glyphs::UNICODE);
         assert_eq!(savings_bar(&t, 4, 9, 13).plain_text(), "▰▰▰▰▱▱▱▱▱▱▱▱▱");
-        assert_eq!(savings_bar(&t, 1, 0, 4).plain_text(), "▰▰▰▰");
         assert_eq!(savings_bar(&t, 10, 1, 4).plain_text(), "▰▰▰▱");
+    }
+
+    #[test]
+    fn savings_bar_one_cell_per_call() {
+        let t = Theme::builtin("ember", ColorDepth::None, &Glyphs::UNICODE);
+        assert_eq!(savings_bar(&t, 2, 3, 16).plain_text(), "▰▰▱▱▱");
+        assert_eq!(savings_bar(&t, 1, 0, 16).plain_text(), "▰");
+        let big = savings_bar(&t, 10, 20, 16).plain_text();
+        assert_eq!(big.chars().count(), 16);
+        assert_eq!(big.chars().filter(|c| *c == '▰').count(), 5);
     }
 
     #[test]
