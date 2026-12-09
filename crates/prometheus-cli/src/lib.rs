@@ -1,0 +1,1093 @@
+//! `prometheus` / `pm`: the run-ahead coding agent.
+
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use prometheus_checkpoint::GitCheckpoints;
+use prometheus_core::{AgentBuilder, GenerateTool, RunOutcome, Settings, UsageMeter, load_settings};
+use prometheus_exec::Executor;
+use prometheus_expect::BuiltinChecker;
+use prometheus_models::auth;
+use prometheus_plugin::PluginHost;
+use prometheus_protocol::config::PermissionMode;
+use prometheus_protocol::event::NoticeLevel;
+use prometheus_protocol::{
+    Approver, AutoApprove, Cancel, Classifier, EventSink, Extension, ModelAdapter, SideEffect, Step,
+};
+use prometheus_tui::{CommandSpec, Theme, Tui, TuiOptions, UiCommand, UserInput};
+
+mod bench;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "prometheus",
+    version,
+    about = "A run-ahead coding agent: the model states what it expects, the harness checks it in code.",
+    after_help = "Examples:\n  prometheus                          start an interactive session here\n  prometheus \"fix the failing test\"   run one task, then keep the session open\n  prometheus -p \"add a --json flag\"   run one task and exit\n  prometheus login                    sign in (Claude subscription or API keys)\n  prometheus demo                     watch a scripted run, no model needed"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Cmd>,
+
+    /// Task to start with.
+    task: Option<String>,
+
+    /// Run the task without the interactive prompt and exit when it ends.
+    #[arg(short = 'p', long = "print")]
+    print: bool,
+
+    /// Model as provider:model, e.g. claude-code:opus, anthropic:claude-opus-5-5,
+    /// openai:gpt-5, openrouter:qwen/qwen3-coder, gemini:gemini-3-pro, ollama:qwen3:8b.
+    #[arg(short, long, env = "PROMETHEUS_MODEL")]
+    model: Option<String>,
+
+    /// Workspace directory (default: current directory).
+    #[arg(short = 'C', long = "cwd")]
+    cwd: Option<PathBuf>,
+
+    /// Start with this chain cap (steps per chain).
+    #[arg(long)]
+    cap: Option<u32>,
+
+    /// Baseline mode: one step per model call, for A/B comparisons.
+    #[arg(long)]
+    baseline: bool,
+
+    /// Never ask for approval. Use inside a sandbox.
+    #[arg(long)]
+    yolo: bool,
+
+    /// Resume a previous session by id (see `prometheus sessions`).
+    #[arg(long)]
+    resume: Option<String>,
+
+    /// Plain line output instead of the live UI.
+    #[arg(long)]
+    plain: bool,
+}
+
+#[derive(Subcommand, Debug)]
+enum Cmd {
+    /// Sign in: Claude subscription (OAuth) or API keys.
+    Login {
+        /// anthropic, openai, openrouter, gemini, ... (default: interactive menu)
+        provider: Option<String>,
+    },
+    /// Show what Prometheus can use right now.
+    Status,
+    /// Play a scripted session through the real UI. No model, no changes.
+    Demo {
+        #[arg(long, default_value_t = 1.0)]
+        speed: f32,
+    },
+    /// List saved sessions for this workspace.
+    Sessions,
+    /// Print the effective configuration (as JSON).
+    Config {
+        /// Write a starter `.prometheus/config.toml` in the workspace.
+        #[arg(long)]
+        init: bool,
+    },
+    /// Run a fixed task suite with and without run-ahead and compare calls, tokens and cost.
+    Bench {
+        /// Comma-separated task names (default: all).
+        #[arg(long)]
+        tasks: Option<String>,
+        /// Run only one arm.
+        #[arg(long, value_parser = ["run-ahead", "baseline"])]
+        only: Option<String>,
+        /// Seconds allowed per run.
+        #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u64).range(1..))]
+        timeout: u64,
+        /// Model calls allowed per run.
+        #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u32).range(1..))]
+        max_calls: u32,
+    },
+}
+
+/// Entry point shared by the `prometheus` and `pm` binaries.
+pub fn main() -> Result<()> {
+    let cli = Cli::parse();
+    init_tracing();
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
+    rt.block_on(real_main(cli))
+}
+
+fn init_tracing() {
+    if let Ok(filter) = std::env::var("PROMETHEUS_LOG") {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
+            .with_writer(std::io::stderr)
+            .try_init();
+    }
+}
+
+async fn real_main(cli: Cli) -> Result<()> {
+    let workspace = match &cli.cwd {
+        Some(p) => std::fs::canonicalize(p).with_context(|| format!("no such directory {}", p.display()))?,
+        None => std::env::current_dir()?,
+    };
+    let workspace = strip_verbatim(workspace);
+    match &cli.command {
+        Some(Cmd::Login { provider }) => return login(provider.as_deref(), &workspace).await,
+        Some(Cmd::Status) => return status(&workspace).await,
+        Some(Cmd::Demo { speed }) => return demo(*speed),
+        Some(Cmd::Sessions) => return sessions(&workspace),
+        Some(Cmd::Config { init }) => return config_cmd(&workspace, *init),
+        Some(Cmd::Bench { tasks, only, timeout, max_calls }) => {
+            let limits = bench::run::Limits {
+                timeout: std::time::Duration::from_secs(*timeout),
+                max_calls: *max_calls,
+            };
+            let s = settings(&cli, &workspace)?;
+            return bench::cmd::bench_cmd(s, &workspace, tasks.as_deref(), only.as_deref(), limits).await;
+        }
+        None => {}
+    }
+    session(cli, workspace).await
+}
+
+/// `canonicalize` on Windows yields `\\?\C:\...`, which confuses git and shells.
+fn strip_verbatim(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    match s.strip_prefix(r"\\?\") {
+        Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
+        _ => p,
+    }
+}
+
+fn settings(cli: &Cli, workspace: &Path) -> Result<Settings> {
+    let mut s = load_settings(workspace)?;
+    if let Some(m) = &cli.model {
+        s.config.model = m.clone();
+    }
+    if cli.yolo {
+        s.config.safety.mode = PermissionMode::Autonomous;
+    }
+    if cli.baseline {
+        s.agent.baseline = true;
+    }
+    Ok(s)
+}
+
+/// Classifies through the executor so approval prompts match what will run.
+struct ExecClassifier(Arc<Executor>);
+impl Classifier for ExecClassifier {
+    fn classify(&self, step: &Step) -> SideEffect {
+        self.0.classifier().classify(step)
+    }
+}
+
+struct Parts {
+    executor: Arc<Executor>,
+    checkpoints: Arc<GitCheckpoints>,
+    /// Plugin extensions (the agent also gets `generate` when it has a model).
+    extensions: Vec<Arc<dyn Extension>>,
+    /// The parallel `generate` step; `None` when turned off in the config or
+    /// when a plugin already provides a `generate` tool. Registered with the
+    /// executor for the whole session; its model follows the selected model.
+    generate: Option<Arc<GenerateTool>>,
+    /// Side model calls (generation), folded into the agent's stats.
+    meter: Arc<UsageMeter>,
+}
+
+fn build_parts(settings: &Settings, workspace: &Path, extensions: Vec<Arc<dyn Extension>>) -> Result<Parts> {
+    let checkpoints = Arc::new(GitCheckpoints::new(workspace));
+    let meter = Arc::new(UsageMeter::new());
+    let taken = extensions.iter().any(|e| e.tools().iter().any(|t| t.name == prometheus_core::generate::TOOL));
+    let generate = (settings.agent.generate && !taken).then(|| {
+        Arc::new(GenerateTool::idle(meter.clone()).with_max_output_tokens(settings.agent.max_output_tokens))
+    });
+    let mut exec_extensions = extensions.clone();
+    if let Some(g) = &generate {
+        exec_extensions.push(g.clone());
+    }
+    let executor = Arc::new(Executor::new(
+        workspace,
+        settings.config.clone(),
+        Arc::new(BuiltinChecker::new()),
+        checkpoints.clone(),
+        exec_extensions,
+    )?);
+    Ok(Parts { executor, checkpoints, extensions, generate, meter })
+}
+
+/// Whether `spec`'s adapter turns a request without a chain schema into a
+/// plain-text call. Only the Anthropic Messages adapters (API key and Claude
+/// OAuth) do; the others would still send a chain tool or schema.
+fn generation_supported(spec: &str, config: &prometheus_protocol::Config) -> bool {
+    let provider = provider_of(spec);
+    let kind = config
+        .providers
+        .get(provider)
+        .and_then(|p| p.kind.clone())
+        .unwrap_or_else(|| provider.to_string());
+    matches!(kind.as_str(), "anthropic" | "claude-oauth")
+}
+
+/// A second adapter instance for `generate`, separate from the conversation's
+/// own (adapters keep per-conversation state), or `None` when generation is
+/// off or the model cannot do it.
+fn generation_model(settings: &Settings) -> Option<Arc<dyn ModelAdapter>> {
+    if !settings.agent.generate || !generation_supported(&settings.config.model, &settings.config) {
+        return None;
+    }
+    prometheus_models::build_adapter(&settings.config.model, &settings.config).ok()
+}
+
+/// Also points `generate` at `settings.config.model` (or turns it off) and
+/// offers it to the agent when it can run.
+fn agent_builder(settings: &Settings, model: Arc<dyn ModelAdapter>, parts: &Parts, workspace: &Path) -> AgentBuilder {
+    let mut builder = AgentBuilder::new(settings.config.clone(), model, parts.executor.clone())
+        .options(settings.agent.clone())
+        .workspace(workspace)
+        .extensions(parts.extensions.clone())
+        .checkpoints(parts.checkpoints.clone())
+        .parser(prometheus_models::parse::extract_chain_json)
+        .usage_meter(parts.meter.clone());
+    if let Some(g) = &parts.generate {
+        let generator = generation_model(settings);
+        if generator.is_some() {
+            builder = builder.extension(g.clone() as Arc<dyn Extension>);
+        }
+        g.set_model(generator);
+    }
+    builder
+}
+
+/// Build the model adapter and the agent for the current settings. The model
+/// is configured in the app, so this can fail (no key, login needed, unknown
+/// provider) without being fatal: the caller opens the UI anyway.
+fn make_agent(
+    settings: &Settings,
+    parts: &Parts,
+    workspace: &Path,
+    resume: Option<&str>,
+) -> Result<prometheus_core::Agent> {
+    let model = prometheus_models::build_adapter(&settings.config.model, &settings.config)?;
+    let previous = parts.generate.as_ref().map(|g| g.model());
+    let builder = agent_builder(settings, model, parts, workspace);
+    let built = match resume {
+        Some(id) => builder.resume(id),
+        None => builder.build(),
+    };
+    // A failed switch keeps the current agent, so keep its generator too.
+    if built.is_err()
+        && let (Some(g), Some(prev)) = (&parts.generate, previous)
+    {
+        g.set_model(prev);
+    }
+    built
+}
+
+async fn session(cli: Cli, workspace: PathBuf) -> Result<()> {
+    let mut settings = settings(&cli, &workspace)?;
+    let config = settings.config.clone();
+
+    let host = PluginHost::from_config(&config, &workspace).await;
+    let parts = build_parts(&settings, &workspace, host.extensions())?;
+
+    let cancel = Cancel::new();
+    let mut opts = TuiOptions::from_config(&config.ui);
+    opts.cancel = Some(cancel.clone());
+    opts.classifier = Some(Arc::new(ExecClassifier(parts.executor.clone())) as Arc<dyn Classifier>);
+    opts.safety = Some(config.safety.clone());
+    opts.extension_commands = extension_commands(&parts.extensions);
+    opts.history_file = prometheus_core::prometheus_home().map(|h| h.join("history"));
+    opts.version = Some(env!("CARGO_PKG_VERSION").to_string());
+    opts.plain = cli.plain || cli.print;
+    let tui = Tui::new(Theme::from_config(&config.ui)?, opts)?;
+    host.forward_notices(Arc::new(tui.clone()) as Arc<dyn EventSink>);
+    for (name, why) in host.failed() {
+        tui.notice(NoticeLevel::Warn, &format!("plugin {name} failed to start: {why}"));
+    }
+    tui.set_model(&config.model);
+
+    // The model is configured in the app. Try to bring it up, but if it is not
+    // ready (no key, login needed, ...) still open the session: the user picks
+    // or fixes a model with /model and /login.
+    let mut agent = match make_agent(&settings, &parts, &workspace, cli.resume.as_deref()) {
+        Ok(mut a) => {
+            if let Some(cap) = cli.cap {
+                a.set_chain_cap(cap);
+            }
+            tui.set_cap(a.chain_cap());
+            Some(a)
+        }
+        Err(e) => {
+            tui.notice(
+                NoticeLevel::Warn,
+                &format!(
+                    "model `{}` is not ready: {e:#}. Use /model <provider:model> to choose one, or /login.",
+                    config.model
+                ),
+            );
+            None
+        }
+    };
+
+    let auto = AutoApprove;
+    let approver: &dyn Approver = if cli.print && config.safety.mode != PermissionMode::Autonomous { &auto } else { &tui };
+    let result = drive(&cli, &mut agent, &tui, approver, &cancel, &mut settings, &parts, &workspace).await;
+
+    if let Some(mut a) = agent
+        && let Err(e) = a.end_session().await
+    {
+        tracing::warn!("ending session: {e:#}");
+    }
+    host.shutdown().await;
+    tui.shutdown();
+    result
+}
+
+const NO_MODEL_HINT: &str =
+    "No model is set. Use /model <provider:model> (e.g. /model anthropic:claude-opus-5-5), or /login to configure one.";
+
+#[allow(clippy::too_many_arguments)]
+async fn drive(
+    cli: &Cli,
+    agent: &mut Option<prometheus_core::Agent>,
+    tui: &Tui,
+    approver: &dyn Approver,
+    cancel: &Cancel,
+    settings: &mut Settings,
+    parts: &Parts,
+    workspace: &Path,
+) -> Result<()> {
+    let mut pending = cli.task.clone();
+    loop {
+        let input = match pending.take() {
+            Some(t) => UserInput::Text(t),
+            None if cli.print => return Ok(()),
+            None => tui.read_input().await,
+        };
+        match input {
+            UserInput::Text(text) => {
+                let Some(a) = agent.as_mut() else {
+                    if cli.print {
+                        anyhow::bail!("{NO_MODEL_HINT}");
+                    }
+                    tui.error(NO_MODEL_HINT);
+                    continue;
+                };
+                cancel.reset();
+                match a.run(&text, tui, approver, cancel).await {
+                    Ok(RunOutcome::Unparseable { error }) => {
+                        tui.error(&format!("the model's reply could not be read as a chain: {error}"))
+                    }
+                    Ok(RunOutcome::MaxTurns { turns }) => tui.notice(
+                        NoticeLevel::Warn,
+                        &format!("stopped after {turns} model calls; send a message to continue"),
+                    ),
+                    Ok(_) => {}
+                    Err(e) => tui.error(&format!("{e:#}")),
+                }
+                if cli.print {
+                    return Ok(());
+                }
+            }
+            UserInput::Command(cmd) => {
+                if !command(cmd, agent, tui, settings, parts, workspace).await? {
+                    return Ok(());
+                }
+            }
+        }
+        if tui.quit_requested() {
+            return Ok(());
+        }
+    }
+}
+
+/// Returns false to quit.
+async fn command(
+    cmd: UiCommand,
+    agent: &mut Option<prometheus_core::Agent>,
+    tui: &Tui,
+    settings: &mut Settings,
+    parts: &Parts,
+    workspace: &Path,
+) -> Result<bool> {
+    match cmd {
+        UiCommand::Quit => return Ok(false),
+        UiCommand::Help => {}
+        UiCommand::Cap(n) => match agent.as_mut() {
+            Some(a) => {
+                let c = a.set_chain_cap(n);
+                tui.set_cap(c);
+                tui.notice(NoticeLevel::Info, &format!("chain cap set to {c}"));
+            }
+            None => tui.error(NO_MODEL_HINT),
+        },
+        UiCommand::Notes => {
+            let path = workspace.join(".prometheus").join("notes.md");
+            let body = std::fs::read_to_string(&path).unwrap_or_default();
+            let body = if body.trim().is_empty() { "No notes yet. Every surprise adds one line here.".into() } else { body };
+            tui.show_output("notes", &body);
+        }
+        UiCommand::Stats => match agent.as_ref() {
+            Some(a) => {
+                let s = a.stats();
+                let body = format!(
+                    "model calls     {}\nturns saved     {} ({:.0}% of a one-step loop)\nchains          {} ({} clean, {} surprised)\nsteps run       {}\nchain cap       {}\ntokens          {} in ({} cached), {} out\ncost            {}",
+                    s.turns,
+                    s.turns_saved,
+                    s.savings_ratio() * 100.0,
+                    s.chains,
+                    s.clean_chains,
+                    s.surprise_chains,
+                    s.steps_run,
+                    a.chain_cap(),
+                    s.input_tokens,
+                    s.cached_input_tokens,
+                    s.output_tokens,
+                    s.cost_usd.map(|c| format!("${c:.4}")).unwrap_or_else(|| "subscription / unknown".into()),
+                );
+                tui.show_output("stats", &body);
+            }
+            None => tui.error(NO_MODEL_HINT),
+        },
+        UiCommand::Undo => match agent.as_mut() {
+            Some(a) => match a.undo_last_chain(tui).await {
+                Ok(Some(u)) => tui.notice(
+                    NoticeLevel::Info,
+                    &format!("rolled back chain {} ({} files restored, {} removed)", u.chain_id, u.summary.files_restored, u.summary.files_removed),
+                ),
+                Ok(None) => tui.notice(NoticeLevel::Info, "nothing to undo"),
+                Err(e) => tui.error(&format!("undo failed: {e:#}")),
+            },
+            None => tui.error(NO_MODEL_HINT),
+        },
+        UiCommand::Login(arg) => login_command(arg, tui).await,
+        UiCommand::Think(arg) => think_command(arg, agent, tui, settings, parts, workspace).await,
+        UiCommand::Model(None) => {
+            let current = agent.as_ref().map(|a| a.config().model.clone()).unwrap_or_else(|| settings.config.model.clone());
+            let ready = configured_providers(&settings.config).await;
+            let choices: Vec<&(&str, &str)> = MODELS
+                .iter()
+                .filter(|(spec, _)| ready.iter().any(|p| p == provider_of(spec)))
+                .collect();
+            if choices.is_empty() {
+                tui.notice(
+                    NoticeLevel::Warn,
+                    "No providers are signed in yet. Run /login to add one.",
+                );
+            } else {
+                let rows: Vec<(String, String)> = choices
+                    .iter()
+                    .map(|(spec, hint)| {
+                        let marker = if *spec == current { "current" } else { hint };
+                        ((*spec).to_string(), marker.to_string())
+                    })
+                    .collect();
+                if let Some(i) = tui.select("Choose a model", &rows).await {
+                    set_model(choices[i].0.to_string(), agent, tui, settings, parts, workspace).await;
+                }
+            }
+        }
+        UiCommand::Model(Some(spec)) => set_model(spec, agent, tui, settings, parts, workspace).await,
+        // Extension commands don't need a model.
+        UiCommand::Extension { name, args } => {
+            let ext = parts.extensions.iter().find(|e| e.commands().iter().any(|c| c == &name));
+            match ext {
+                Some(e) => match e.run_command(&name, &args).await {
+                    Ok(out) => tui.show_output(&format!("/{name}"), &out),
+                    Err(err) => tui.error(&format!("/{name}: {err:#}")),
+                },
+                None => tui.error(&format!("unknown command /{name}")),
+            }
+        }
+    }
+    Ok(true)
+}
+
+/// Build or switch the model from inside the session. Keeps the conversation
+/// when an agent already exists, and creates one when there is none yet.
+async fn set_model(
+    spec: String,
+    agent: &mut Option<prometheus_core::Agent>,
+    tui: &Tui,
+    settings: &mut Settings,
+    parts: &Parts,
+    workspace: &Path,
+) {
+    let mut s = settings.clone();
+    s.config.model = spec.clone();
+    // Keep the conversation only when the current session has actually been
+    // written to disk; a brand-new session has no `.jsonl` yet, so resuming it
+    // would fail. Build the new agent BEFORE dropping the old one, so a failure
+    // leaves the working model in place.
+    let resume = agent
+        .as_ref()
+        .map(|a| a.session_id().to_string())
+        .filter(|id| prometheus_core::session_path(workspace, id).exists());
+    match make_agent(&s, parts, workspace, resume.as_deref()) {
+        Ok(a) => {
+            if let Some(mut old) = agent.take() {
+                old.end_session().await.ok();
+            }
+            tui.set_cap(a.chain_cap());
+            *agent = Some(a);
+            *settings = s;
+            tui.set_model(&spec);
+            tui.notice(NoticeLevel::Info, &format!("using {spec}"));
+        }
+        Err(e) => tui.error(&format!("could not use {spec}: {e:#}")),
+    }
+}
+
+/// `/think`: no argument opens a picker of effort levels plus a display
+/// toggle; `/think <level>` sets the effort; `/think show|hide` toggles the
+/// reasoning display.
+async fn think_command(
+    arg: Option<String>,
+    agent: &mut Option<prometheus_core::Agent>,
+    tui: &Tui,
+    settings: &mut Settings,
+    parts: &Parts,
+    workspace: &Path,
+) {
+    use prometheus_protocol::config::ThinkingEffort;
+
+    if let Some(a) = arg {
+        let lower = a.trim().to_ascii_lowercase();
+        match lower.as_str() {
+            "show" | "shown" | "display" | "visible" => return set_thinking_display(true, tui, settings),
+            "hide" | "hidden" | "quiet" => return set_thinking_display(false, tui, settings),
+            _ => {}
+        }
+        match ThinkingEffort::parse(&lower) {
+            Some(eff) => set_thinking_effort(eff, agent, tui, settings, parts, workspace).await,
+            None => tui.error(&format!(
+                "unknown thinking setting `{a}`. Try auto, off, low, medium, high, or show / hide."
+            )),
+        }
+        return;
+    }
+
+    // Picker: effort levels, then a row that toggles the display.
+    let cur = settings.config.thinking;
+    let shown = settings.config.ui.show_thinking;
+    let efforts = [
+        ThinkingEffort::Auto,
+        ThinkingEffort::High,
+        ThinkingEffort::Medium,
+        ThinkingEffort::Low,
+        ThinkingEffort::Off,
+    ];
+    let descr = |e: ThinkingEffort| match e {
+        ThinkingEffort::Auto => "model decides (adaptive)",
+        ThinkingEffort::High => "deepest reasoning",
+        ThinkingEffort::Medium => "balanced",
+        ThinkingEffort::Low => "quick reasoning",
+        ThinkingEffort::Off => "no extended thinking",
+    };
+    let mut rows: Vec<(String, String)> = efforts
+        .iter()
+        .map(|&e| {
+            let hint = if e == cur { format!("current · {}", descr(e)) } else { descr(e).to_string() };
+            (format!("effort: {}", e.label()), hint)
+        })
+        .collect();
+    rows.push((
+        "reasoning display".to_string(),
+        if shown { "shown — choose to hide".into() } else { "hidden — choose to show".into() },
+    ));
+
+    let Some(i) = tui.select("Thinking", &rows).await else {
+        return;
+    };
+    if i < efforts.len() {
+        set_thinking_effort(efforts[i], agent, tui, settings, parts, workspace).await;
+    } else {
+        set_thinking_display(!shown, tui, settings);
+    }
+}
+
+fn set_thinking_display(on: bool, tui: &Tui, settings: &mut Settings) {
+    settings.config.ui.show_thinking = on;
+    tui.set_show_thinking(on);
+    tui.notice(
+        NoticeLevel::Info,
+        if on { "reasoning is now shown" } else { "reasoning is now hidden" },
+    );
+}
+
+/// Set the effort and rebuild the active agent so its adapter picks it up.
+async fn set_thinking_effort(
+    eff: prometheus_protocol::config::ThinkingEffort,
+    agent: &mut Option<prometheus_core::Agent>,
+    tui: &Tui,
+    settings: &mut Settings,
+    parts: &Parts,
+    workspace: &Path,
+) {
+    settings.config.thinking = eff;
+    if agent.is_some() {
+        let resume = agent
+            .as_ref()
+            .map(|a| a.session_id().to_string())
+            .filter(|id| prometheus_core::session_path(workspace, id).exists());
+        match make_agent(settings, parts, workspace, resume.as_deref()) {
+            Ok(a) => {
+                if let Some(mut old) = agent.take() {
+                    old.end_session().await.ok();
+                }
+                tui.set_cap(a.chain_cap());
+                *agent = Some(a);
+            }
+            Err(e) => {
+                tui.error(&format!("could not apply thinking effort: {e:#}"));
+                return;
+            }
+        }
+    }
+    tui.notice(NoticeLevel::Info, &format!("thinking effort: {}", eff.label()));
+}
+
+fn provider_of(spec: &str) -> &str {
+    spec.split(':').next().unwrap_or(spec)
+}
+
+/// Whether a provider has a usable credential right now: a stored/ambient API
+/// key, a live Claude Code login, a stored OAuth token, or a configured local
+/// endpoint.
+async fn provider_configured(provider: &str, config: &prometheus_protocol::Config) -> bool {
+    match provider {
+        "claude-oauth" => prometheus_models::claude_oauth::load().is_some(),
+        "claude-code" | "claude" | "subscription" => {
+            let cmd = config.providers.get("claude-code").and_then(|p| p.command.clone());
+            !auth::claude_code_status_fast(cmd.as_deref()).await.needs_login()
+        }
+        // Local servers need no key; count them only if the user configured one.
+        "ollama" | "vllm" | "llamacpp" | "lmstudio" | "sglang" => {
+            config.providers.contains_key(provider)
+        }
+        other => {
+            let cfg = config.providers.get(other).cloned().unwrap_or_default();
+            auth::resolve_api_key(other, &cfg).is_some()
+        }
+    }
+}
+
+/// The subset of [`MODELS`] providers that are signed in, each checked once.
+async fn configured_providers(config: &prometheus_protocol::Config) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for (spec, _) in MODELS {
+        let p = provider_of(spec);
+        if seen.insert(p) && provider_configured(p, config).await {
+            out.push(p.to_string());
+        }
+    }
+    out
+}
+
+/// Models offered in the `/model` picker, one row per version. `(spec, hint)`;
+/// the hint is the human-readable version name. Grouped by provider; the
+/// picker filters to whichever providers are signed in.
+const MODELS: &[(&str, &str)] = &[
+    // Claude subscription via OAuth (aliases resolve to the latest).
+    ("claude-oauth:opus", "Opus · subscription (OAuth)"),
+    ("claude-oauth:sonnet", "Sonnet · subscription (OAuth)"),
+    ("claude-oauth:haiku", "Haiku · subscription (OAuth)"),
+    // Claude subscription via the Claude Code CLI.
+    ("claude-code:opus", "Opus · Claude Code"),
+    ("claude-code:sonnet", "Sonnet · Claude Code"),
+    ("claude-code:haiku", "Haiku · Claude Code"),
+    // Anthropic API key — pinned versions.
+    ("anthropic:claude-opus-5-5", "Opus 5.5"),
+    ("anthropic:claude-sonnet-5-5", "Sonnet 5.5"),
+    ("anthropic:claude-haiku-5-5", "Haiku 5.5"),
+    ("anthropic:claude-opus-4-8", "Opus 4.8"),
+    // OpenAI / compatible.
+    ("openai:gpt-5", "GPT-5"),
+    ("openai:gpt-5-mini", "GPT-5 mini"),
+    // OpenRouter.
+    ("openrouter:qwen/qwen3-coder", "Qwen3 Coder"),
+    ("openrouter:deepseek/deepseek-v3", "DeepSeek V3"),
+    // Gemini.
+    ("gemini:gemini-3-pro", "Gemini 3 Pro"),
+    ("gemini:gemini-3-flash", "Gemini 3 Flash"),
+    // Local (Ollama).
+    ("ollama:qwen3:8b", "Qwen3 8B · local"),
+    ("ollama:llama3.1:8b", "Llama 3.1 8B · local"),
+];
+
+/// Providers you can sign in to from inside the session. Each is either an
+/// API key or the Claude Code CLI; all are routes Anthropic and the other
+/// providers support directly.
+const API_KEY_PROVIDERS: &[(&str, &str, &str, &str)] = &[
+    // (name, human label, env var, example model)
+    ("anthropic", "Anthropic API key", "ANTHROPIC_API_KEY", "anthropic:claude-opus-5-5"),
+    ("openai", "OpenAI API key", "OPENAI_API_KEY", "openai:gpt-5"),
+    ("openrouter", "OpenRouter API key", "OPENROUTER_API_KEY", "openrouter:qwen/qwen3-coder"),
+    ("gemini", "Gemini API key", "GEMINI_API_KEY", "gemini:gemini-3-pro"),
+];
+
+/// `/login` opens an arrow-key provider picker; `/login <provider> [secret]`
+/// goes straight to that provider. Keys are stored in `~/.prometheus/auth.json`
+/// (owner-only).
+async fn login_command(arg: Option<String>, tui: &Tui) {
+    // Direct form: /login anthropic [key]
+    if let Some(arg) = arg {
+        let (provider, secret) = match arg.split_once(char::is_whitespace) {
+            Some((p, s)) => (p.trim().to_string(), Some(s.trim().to_string())),
+            None => (arg.trim().to_string(), None),
+        };
+        sign_in(&provider, secret, tui).await;
+        return;
+    }
+
+    // Picker: list the providers with their current status as the hint.
+    let st = auth::claude_code_status(None).await;
+    let mut rows: Vec<(String, String)> = Vec::new();
+    for (name, label, _, _) in API_KEY_PROVIDERS {
+        let have = auth::resolve_api_key(name, &Default::default()).is_some();
+        let hint = if have { "✓ key found".to_string() } else { "no key yet".to_string() };
+        rows.push((format!("{label}  ({name})"), hint));
+    }
+    rows.push((
+        "Claude subscription  (claude-code)".to_string(),
+        if st.needs_login() { "sign-in needed".into() } else { st.summary() },
+    ));
+    rows.push((
+        "Claude subscription  (claude-oauth)".to_string(),
+        if prometheus_models::claude_oauth::load().is_some() { "✓ signed in".into() } else { "sign-in needed".into() },
+    ));
+    let names: Vec<&str> = API_KEY_PROVIDERS.iter().map(|p| p.0).chain(["claude-code", "claude-oauth"]).collect();
+
+    let Some(choice) = tui.select("Sign in to a provider", &rows).await else {
+        return;
+    };
+    sign_in(names[choice], None, tui).await;
+}
+
+/// Sign in to one provider. For API-key providers, prompt for the key (masked)
+/// when one isn't supplied and isn't already stored.
+async fn sign_in(provider: &str, secret: Option<String>, tui: &Tui) {
+    if let Some((name, _, env, example)) = API_KEY_PROVIDERS.iter().find(|p| p.0 == provider) {
+        let key = match secret.filter(|s| !s.is_empty()) {
+            Some(k) => Some(k),
+            None => {
+                if auth::resolve_api_key(name, &Default::default()).is_some() {
+                    tui.notice(
+                        NoticeLevel::Info,
+                        &format!("{name} already has a key. Start it with /model {example}"),
+                    );
+                    return;
+                }
+                tui.ask_line(&format!("{name} API key ({env}):"), true).await
+            }
+        };
+        match key {
+            Some(k) => match auth::store_api_key(name, &k) {
+                Ok(()) => tui.notice(
+                    NoticeLevel::Info,
+                    &format!("saved {name} API key. Start it with /model {example}"),
+                ),
+                Err(e) => tui.error(&format!("could not save the key: {e:#}")),
+            },
+            None => tui.notice(NoticeLevel::Info, "cancelled"),
+        }
+        return;
+    }
+
+    match provider {
+        "claude-code" | "claude" | "subscription" => {
+            let st = auth::claude_code_status(None).await;
+            let body = if st.needs_login() {
+                format!(
+                    "{}\n\nSign in to Claude Code in a terminal (Anthropic's own browser flow), then come back:\n  claude auth login     one-time browser sign-in\n  claude setup-token    a long-lived token, if the login keeps expiring\n\nThen: /model claude-code:opus",
+                    st.summary()
+                )
+            } else {
+                format!("{}\n\nStart it with /model claude-code:opus", st.summary())
+            };
+            tui.show_output("claude-code", &body);
+        }
+        "claude-oauth" | "oauth" => {
+            if prometheus_models::claude_oauth::load().is_some() {
+                tui.show_output("claude-oauth", "Signed in.\n\nStart it with /model claude-oauth:opus");
+                return;
+            }
+            // The browser flow needs no stdin, so it runs beside the session
+            // and reports back when it is done.
+            let tui2 = tui.clone();
+            tokio::spawn(async move {
+                let tui3 = tui2.clone();
+                let result = prometheus_models::claude_oauth::login_browser(move |url| {
+                    tui3.show_output(
+                        "claude-oauth",
+                        &format!(
+                            "Sign in to Claude in your browser.\n\nIf it did not open:\n{url}\n\nWaiting for the sign-in (5 minutes)…"
+                        ),
+                    );
+                })
+                .await;
+                match result {
+                    Ok(cred) => match prometheus_models::claude_oauth::store(&cred) {
+                        Ok(()) => tui2.notice(
+                            NoticeLevel::Info,
+                            "signed in to Claude. Start it with /model claude-oauth:opus",
+                        ),
+                        Err(e) => tui2.error(&format!("could not save the tokens: {e:#}")),
+                    },
+                    Err(e) => tui2.error(&format!("Claude sign-in failed: {e:#}")),
+                }
+            });
+        }
+        other => tui.error(&format!("unknown provider `{other}`. Run /login to see the list.")),
+    }
+}
+
+fn extension_commands(exts: &[Arc<dyn Extension>]) -> Vec<CommandSpec> {
+    exts.iter()
+        .flat_map(|e| {
+            let owner = e.name().to_string();
+            e.commands().into_iter().map(move |c| CommandSpec::new(&c, "", &format!("from {owner}")))
+        })
+        .collect()
+}
+
+fn is_claude_code(spec: &str) -> bool {
+    matches!(spec.split(':').next(), Some("claude-code" | "claude" | "subscription"))
+}
+
+// ---------------------------------------------------------------- commands
+
+fn prompt(q: &str) -> Result<String> {
+    print!("{q}");
+    std::io::stdout().flush()?;
+    let mut s = String::new();
+    std::io::stdin().lock().read_line(&mut s)?;
+    Ok(s.trim().to_string())
+}
+
+async fn login(provider: Option<&str>, workspace: &Path) -> Result<()> {
+    let choice = match provider {
+        Some(p) => p.to_string(),
+        None => {
+            println!("Sign in to a model provider:\n");
+            println!("  1) Claude subscription (Pro/Max), signed in here        [claude-oauth]");
+            println!("  2) Anthropic API key                                    [anthropic]");
+            println!("  3) OpenAI API key                                       [openai]");
+            println!("  4) OpenRouter API key                                   [openrouter]");
+            println!("  5) Gemini API key                                       [gemini]");
+            println!();
+            match prompt("Choose 1-5: ")?.as_str() {
+                "1" => "claude-oauth".into(),
+                "2" => "anthropic".into(),
+                "3" => "openai".into(),
+                "4" => "openrouter".into(),
+                "5" => "gemini".into(),
+                other => anyhow::bail!("unknown choice `{other}`"),
+            }
+        }
+    };
+    if choice == "claude-oauth" {
+        println!("Signing in to Claude in your browser; tokens are stored in ~/.prometheus/auth.json.\n");
+        let cred = prometheus_models::claude_oauth::login().await?;
+        prometheus_models::claude_oauth::store(&cred)?;
+        println!("\nSigned in. Use it with: prometheus --model claude-oauth:opus");
+        return Ok(());
+    }
+    if is_claude_code(&choice) {
+        let cmd = load_settings(workspace)
+            .ok()
+            .and_then(|s| s.config.providers.get("claude-code").and_then(|p| p.command.clone()));
+        println!("Prometheus uses your Claude subscription through your own Claude Code CLI;");
+        println!("it never handles your Claude login itself.\n");
+        let st = auth::claude_code_status(cmd.as_deref()).await;
+        if !st.installed {
+            println!("{}", st.summary());
+            return Ok(());
+        }
+        if !st.needs_login() {
+            println!("Already signed in: {}", st.summary());
+            return Ok(());
+        }
+        println!("{}\nStarting `claude auth login`...\n", st.summary());
+        if auth::claude_code_login(cmd.as_deref()).await? {
+            let st = auth::claude_code_status(cmd.as_deref()).await;
+            println!("\n{}", st.summary());
+            if !st.needs_login() {
+                println!("Use it with: prometheus --model claude-code:opus");
+            }
+        } else {
+            println!("`claude auth login` did not finish.");
+        }
+        return Ok(());
+    }
+    let key = prompt(&format!("Paste your {choice} API key (stored in ~/.prometheus/auth.json): "))?;
+    if key.is_empty() {
+        anyhow::bail!("no key entered");
+    }
+    auth::store_api_key(&choice, &key)?;
+    println!("Saved. Use it with: prometheus --model {choice}:<model>");
+    Ok(())
+}
+
+async fn status(workspace: &Path) -> Result<()> {
+    let s = load_settings(workspace)?;
+    println!("workspace   {}", workspace.display());
+    println!("model       {}", s.config.model);
+    let cmd = s.config.providers.get("claude-code").and_then(|p| p.command.clone());
+    println!("claude-code {}", auth::claude_code_status(cmd.as_deref()).await.summary());
+    println!(
+        "claude-oauth {}",
+        match prometheus_models::claude_oauth::load() {
+            Some(_) => "signed in",
+            None => "not signed in (`prometheus login claude-oauth`)",
+        }
+    );
+    for p in ["anthropic", "openai", "openrouter", "gemini"] {
+        let cfg = s.config.providers.get(p).cloned().unwrap_or_default();
+        let have = auth::resolve_api_key(p, &cfg).is_some();
+        println!("{:<11} {}", p, if have { "API key found" } else { "no API key" });
+    }
+    println!("safety      {:?}", s.config.safety.mode);
+    println!("plugins     {}", s.config.plugins.iter().filter(|p| p.enabled).map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "));
+    Ok(())
+}
+
+fn demo(speed: f32) -> Result<()> {
+    let ui = prometheus_protocol::config::UiConfig::default();
+    let tui = Tui::new(Theme::from_config(&ui)?, TuiOptions::from_config(&ui))?;
+    let rt = tokio::runtime::Handle::current();
+    let r = tokio::task::block_in_place(|| rt.block_on(prometheus_tui::demo::run(&tui, speed)));
+    tui.shutdown();
+    r
+}
+
+fn sessions(workspace: &Path) -> Result<()> {
+    let list = prometheus_core::list_sessions(workspace);
+    if list.is_empty() {
+        println!("No sessions yet in {}", workspace.display());
+    }
+    for id in &list {
+        println!("{id}");
+    }
+    if !list.is_empty() {
+        println!("
+Resume one with: prometheus --resume <id>");
+    }
+    Ok(())
+}
+
+fn config_cmd(workspace: &Path, init: bool) -> Result<()> {
+    if init {
+        let dir = workspace.join(".prometheus");
+        let path = dir.join("config.toml");
+        if path.exists() {
+            anyhow::bail!("{} already exists", path.display());
+        }
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(&path, STARTER_CONFIG)?;
+        println!("Wrote {}", path.display());
+        return Ok(());
+    }
+    let s = load_settings(workspace)?;
+    print!("{}", toml_string(&s.config)?);
+    Ok(())
+}
+
+fn toml_string(c: &prometheus_protocol::Config) -> Result<String> {
+    // Round-trip through JSON so the CLI needs no direct toml dependency.
+    let v = serde_json::to_value(c)?;
+    Ok(serde_json::to_string_pretty(&v)?)
+}
+
+const STARTER_CONFIG: &str = r#"# Prometheus project config. Global defaults live in ~/.prometheus/config.toml.
+
+# provider:model. claude-code uses your Claude subscription via the Claude Code CLI.
+model = "claude-code:opus"
+
+# Commands `finish` runs as the task's final checks.
+final_checks = []
+
+[chain]
+initial_max = 8      # starting steps per chain; adapts with the clean-chain rate
+max_steps = 12
+timeout_secs = 600
+
+[safety]
+mode = "ask-irreversible"   # ask-mutating | ask-irreversible | autonomous
+
+[ui]
+theme = "ember"             # ember | ash | mono | path/to/theme.toml
+
+# [[plugins]]
+# name = "guard"
+# command = "node"
+# args = ["examples/plugins/ts-guard/dist/index.js"]
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settings_for(model: &str) -> Settings {
+        let mut s = Settings { config: prometheus_protocol::Config::default(), agent: Default::default() };
+        s.config.model = model.to_string();
+        s.agent.generate = true;
+        s
+    }
+
+    #[test]
+    fn generation_needs_a_provider_with_plain_text_side_calls() {
+        let mut c = prometheus_protocol::Config::default();
+        assert!(generation_supported("anthropic:claude-opus-5-5", &c));
+        assert!(generation_supported("claude-oauth:opus", &c));
+        assert!(!generation_supported("claude-code:opus", &c));
+        assert!(!generation_supported("openai:gpt-5", &c));
+        assert!(!generation_supported("gemini:gemini-3-pro", &c));
+        assert!(!generation_supported("ollama:qwen3:8b", &c));
+        // The provider's configured kind decides.
+        c.providers.insert(
+            "proxy".into(),
+            prometheus_protocol::config::ProviderConfig { kind: Some("anthropic".into()), ..Default::default() },
+        );
+        assert!(generation_supported("proxy:claude-x", &c));
+    }
+
+    #[test]
+    fn build_parts_registers_generate_unless_turned_off() {
+        let ws = tempfile::tempdir().unwrap();
+        let parts = build_parts(&settings_for("anthropic:claude-sonnet-5-5"), ws.path(), Vec::new()).unwrap();
+        assert!(parts.generate.is_some());
+        let mut off = settings_for("anthropic:claude-sonnet-5-5");
+        off.agent.generate = false;
+        let parts = build_parts(&off, ws.path(), Vec::new()).unwrap();
+        assert!(parts.generate.is_none());
+        // Opt-in: the default settings leave it out.
+        let mut default = Settings { config: prometheus_protocol::Config::default(), agent: Default::default() };
+        default.config.model = "anthropic:claude-sonnet-5-5".into();
+        assert!(build_parts(&default, ws.path(), Vec::new()).unwrap().generate.is_none());
+    }
+
+    #[tokio::test]
+    async fn the_generator_follows_the_selected_model() {
+        let ws = tempfile::tempdir().unwrap();
+        let s = settings_for("anthropic:claude-sonnet-5-5");
+        let parts = build_parts(&s, ws.path(), Vec::new()).unwrap();
+        let generate = parts.generate.clone().unwrap();
+        assert!(generate.model().is_none(), "no model before an agent is made");
+
+        let agent = make_agent(&s, &parts, ws.path(), None).unwrap();
+        assert_eq!(generate.model().map(|m| m.id()).as_deref(), Some("anthropic:claude-sonnet-5-5"));
+        assert!(agent.system_prompt().contains("| `generate` |"));
+
+        // A failed switch keeps the working generator.
+        let local = settings_for("ollama:qwen3:8b");
+        assert!(make_agent(&local, &parts, ws.path(), Some("no-such-session")).is_err());
+        assert_eq!(generate.model().map(|m| m.id()).as_deref(), Some("anthropic:claude-sonnet-5-5"));
+
+        // A model without plain-text side calls turns generation off.
+        let agent = make_agent(&local, &parts, ws.path(), None).unwrap();
+        assert!(generate.model().is_none());
+        assert!(!agent.system_prompt().contains("| `generate` |"));
+    }
+}

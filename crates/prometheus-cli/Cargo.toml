@@ -1,0 +1,27 @@
+[package]
+name = "prometheus-cli"
+description = "Prometheus: a run-ahead coding agent. The model states what it expects; the harness checks it without another model call."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+prometheus-protocol.workspace = true
+prometheus-expect.workspace = true
+prometheus-checkpoint.workspace = true
+prometheus-exec.workspace = true
+prometheus-models.workspace = true
+prometheus-core.workspace = true
+prometheus-plugin.workspace = true
+prometheus-tui.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true

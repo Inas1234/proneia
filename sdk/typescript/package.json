@@ -1,0 +1,44 @@
+{
+  "name": "@prometheus-agent/sdk",
+  "version": "0.1.0",
+  "description": "Write Prometheus plugins in TypeScript: custom step types, expectation predicates, chain hooks, slash commands and event observers over JSON-RPC on stdio.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "tsc -p tsconfig.test.json && node --test dist-test/test/plugin.test.js dist-test/test/process.test.js",
+    "clean": "node -e \"for (const d of ['dist','dist-test']) require('fs').rmSync(d,{recursive:true,force:true})\"",
+    "prepublishOnly": "npm run clean && npm run build && npm test"
+  },
+  "keywords": [
+    "prometheus",
+    "agent",
+    "plugin",
+    "json-rpc",
+    "coding-agent"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/prometheus-agent/prometheus",
+    "directory": "sdk/typescript"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.0",
+    "typescript": "~5.9.3"
+  }
+}

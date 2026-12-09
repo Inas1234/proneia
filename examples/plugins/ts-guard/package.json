@@ -1,0 +1,20 @@
+{
+  "name": "@prometheus-agent/example-ts-guard",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Example Prometheus plugin: blocks chains that touch protected paths and adds a json_valid predicate.",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "start": "node dist/index.js"
+  },
+  "dependencies": {
+    "@prometheus-agent/sdk": "file:../../../sdk/typescript"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.0",
+    "typescript": "~5.9.3"
+  }
+}

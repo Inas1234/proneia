@@ -1,0 +1,47 @@
+# Mono: no color at all. Meaning comes from glyphs and attributes only, so
+# it works on light backgrounds, in screen readers' terminals and in logs.
+name = "mono"
+base = "mono"
+description = "No color; glyphs and bold/dim/reverse only"
+
+[roles.text]
+
+[roles.muted]
+dim = true
+
+[roles.faint]
+dim = true
+
+[roles.dim]
+dim = true
+
+[roles.accent]
+bold = true
+
+[roles.pass]
+bold = true
+
+[roles.pass_flash]
+bold = true
+reverse = true
+
+[roles.surprise]
+bold = true
+underline = true
+
+[roles.surprise_flash]
+bold = true
+reverse = true
+
+[roles.rewind]
+italic = true
+
+[roles.warn]
+bold = true
+
+[roles.code]
+italic = true
+
+[roles.heading]
+bold = true
+underline = true

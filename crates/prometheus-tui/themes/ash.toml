@@ -1,0 +1,68 @@
+# Ash: low-color. Grays do the work; red is kept for surprises alone, and a
+# cool gray marks checkpoints. Good on 16-color terminals and for people who
+# find the ember palette loud.
+name = "ash"
+base = "ash"
+description = "Low-color grays; red only for surprises"
+
+[roles.text]
+fg = "#D6D2CE"
+ansi = "default"
+
+[roles.muted]
+fg = "#9A9590"
+ansi = "bright-black"
+
+[roles.faint]
+fg = "#55514D"
+ansi = "bright-black"
+
+[roles.dim]
+fg = "#7A7570"
+ansi = "bright-black"
+
+[roles.accent]
+fg = "#F2EFEC"
+ansi = "bright-white"
+bold = true
+
+[roles.pass]
+fg = "#F2EFEC"
+ansi = "bright-white"
+bold = true
+
+[roles.pass_flash]
+fg = "#F2EFEC"
+ansi = "bright-white"
+bold = true
+reverse = true
+
+[roles.surprise]
+fg = "#E0533D"
+ansi = "red"
+bold = true
+
+[roles.surprise_flash]
+fg = "#E0533D"
+ansi = "red"
+bold = true
+reverse = true
+
+[roles.rewind]
+fg = "#A2B1BA"
+ansi = "white"
+italic = true
+
+[roles.warn]
+fg = "#D6D2CE"
+ansi = "default"
+bold = true
+
+[roles.code]
+fg = "#C4BFBA"
+ansi = "white"
+
+[roles.heading]
+fg = "#F2EFEC"
+ansi = "bright-white"
+bold = true

@@ -1,0 +1,19 @@
+[package]
+name = "prometheus-plugin"
+description = "Out-of-process plugins over JSON-RPC 2.0 on stdio, in any language."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+prometheus-protocol.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
