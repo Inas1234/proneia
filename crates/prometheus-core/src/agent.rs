@@ -391,6 +391,10 @@ impl Agent {
     pub fn session_id(&self) -> &str {
         &self.session_id
     }
+    /// The model adapter this agent calls.
+    pub fn model(&self) -> Arc<dyn ModelAdapter> {
+        self.model.clone()
+    }
     pub fn stats(&self) -> &SessionStats {
         &self.stats
     }

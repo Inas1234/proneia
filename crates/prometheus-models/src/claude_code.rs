@@ -94,6 +94,8 @@ pub struct ClaudeCodeAdapter {
     session: Mutex<Option<Session>>,
     /// Optional flags the installed CLI rejected.
     dropped_flags: StdMutex<Vec<&'static str>>,
+    /// The `model` of the CLI's latest `system`/`init` event.
+    init_model: StdMutex<Option<String>>,
 }
 
 impl ClaudeCodeAdapter {
@@ -111,6 +113,7 @@ impl ClaudeCodeAdapter {
                 .unwrap_or_else(|| default_context_window(model)),
             session: Mutex::new(None),
             dropped_flags: StdMutex::new(Vec::new()),
+            init_model: StdMutex::new(None),
         })
     }
 
@@ -237,6 +240,10 @@ impl ModelAdapter for ClaudeCodeAdapter {
         Tier::Schema
     }
 
+    fn resolved_model(&self) -> Option<String> {
+        self.init_model.lock().unwrap().clone()
+    }
+
     fn supports_prompt_cache(&self) -> bool {
         true
     }
@@ -300,6 +307,9 @@ impl ModelAdapter for ClaudeCodeAdapter {
             };
             match turn {
                 Ok(outcome) => {
+                    if let Some(m) = &outcome.init_model {
+                        *self.init_model.lock().unwrap() = Some(m.clone());
+                    }
                     let res = outcome.into_response();
                     if res.is_ok() {
                         session.busy = false;
@@ -529,6 +539,8 @@ struct TurnOutcome {
     /// `error` of an assistant event (`authentication_failed`, `rate_limit`, ...).
     error_kind: Option<String>,
     error_text: Option<String>,
+    /// `model` of the `system`/`init` event.
+    init_model: Option<String>,
 }
 
 /// Reads events until the turn's `result`, streaming text, thinking and the
@@ -609,6 +621,9 @@ async fn run_turn<R: AsyncBufRead + Unpin>(
             }
             "system" => match ev.get("subtype").and_then(Value::as_str).unwrap_or("") {
                 "init" => {
+                    if let Some(m) = ev.get("model").and_then(Value::as_str) {
+                        out.init_model = Some(m.to_string());
+                    }
                     let src = ev
                         .get("apiKeySource")
                         .and_then(Value::as_str)
@@ -1067,6 +1082,16 @@ not json noise
 {"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":"Structured output provided successfully"}]},"parent_tool_use_id":null}
 {"type":"result","subtype":"success","is_error":false,"result":"{\"note\":\"read it\",\"steps\":[{\"id\":\"s1\",\"do\":\"read\",\"path\":\"README.md\"}]}","structured_output":{"note":"read it","steps":[{"id":"s1","do":"read","path":"README.md"}]},"stop_reason":"tool_use","terminal_reason":"completed","usage":{"input_tokens":120,"cache_creation_input_tokens":30,"cache_read_input_tokens":50,"output_tokens":42},"total_cost_usd":0.00003}
 {"type":"system","subtype":"status","status":"idle"}"#;
+
+    #[tokio::test]
+    async fn init_model_is_recorded() {
+        let adapter = ClaudeCodeAdapter::new("opus", &ProviderConfig::default()).unwrap();
+        assert_eq!(adapter.resolved_model(), None);
+        let out = turn(CHAIN_TURN, &NullSink).await.unwrap();
+        assert_eq!(out.init_model.as_deref(), Some("claude-haiku-5-5"));
+        *adapter.init_model.lock().unwrap() = out.init_model.clone();
+        assert_eq!(adapter.resolved_model().as_deref(), Some("claude-haiku-5-5"));
+    }
 
     #[tokio::test]
     async fn chain_turn_maps_to_schema_text() {

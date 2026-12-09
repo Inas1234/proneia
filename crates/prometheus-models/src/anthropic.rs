@@ -148,12 +148,17 @@ fn effective_prices(model: &str, cfg: &ProviderConfig) -> Option<Prices> {
 
 /// `opus`, `sonnet`, `haiku`, `fable` map to the current models.
 pub fn resolve_model_alias(model: &str) -> &str {
-    match model {
-        "opus" => "claude-opus-5-5",
-        "sonnet" => "claude-sonnet-5-5",
-        "haiku" => "claude-haiku-5-5",
-        "fable" => "claude-fable-5-2",
-        m => m,
+    resolve_alias(model).unwrap_or(model)
+}
+
+/// The concrete model id behind a bare alias, or `None` if `alias` is not one.
+pub fn resolve_alias(alias: &str) -> Option<&'static str> {
+    match alias {
+        "opus" => Some("claude-opus-5-5"),
+        "sonnet" => Some("claude-sonnet-5-5"),
+        "haiku" => Some("claude-haiku-5-5"),
+        "fable" => Some("claude-fable-5-2"),
+        _ => None,
     }
 }
 
@@ -439,6 +444,10 @@ or run `prometheus login anthropic`"
 impl ModelAdapter for AnthropicAdapter {
     fn id(&self) -> String {
         format!("anthropic:{}", self.model)
+    }
+
+    fn resolved_model(&self) -> Option<String> {
+        Some(self.model.clone())
     }
 
     fn tier(&self) -> Tier {

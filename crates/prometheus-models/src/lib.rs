@@ -10,9 +10,11 @@ pub mod anthropic;
 pub mod auth;
 pub mod claude_code;
 pub mod claude_oauth;
+pub mod display;
 pub mod gemini;
 pub mod openai;
 pub mod parse;
 pub mod registry;
 
+pub use display::{display_name, route_label};
 pub use registry::build_adapter;
