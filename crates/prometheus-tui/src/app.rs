@@ -6,16 +6,20 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use prometheus_protocol::config::PermissionMode;
 use prometheus_protocol::event::NoticeLevel;
 use prometheus_protocol::{
     Cancel, Chain, ChainOutcome, ChainReport, Event, SessionStats, SideEffect,
 };
 use tokio::sync::oneshot;
 
+use crate::SessionInfo;
 use crate::commands::{self, CommandSpec, UiCommand};
+use crate::frame;
 use crate::input::Editor;
 use crate::markdown::{self, MdState};
-use crate::rail::{ChainView, RailOpts, fmt_duration};
+use crate::rail::{ChainView, RailOpts, StepState, fmt_duration};
+use crate::status;
 use crate::style::{Line, Style, sanitize, str_width, truncate_str, truncate_str_start};
 use crate::theme::{Role, Theme};
 use crate::wrap::{indent, wrap, wrap_text};
@@ -31,6 +35,7 @@ pub enum UserInput {
 pub const FRAME: Duration = Duration::from_millis(90);
 const DOUBLE_PRESS: Duration = Duration::from_millis(2000);
 const PLACEHOLDER: &str = "Describe a task, or type / for commands";
+const BUSY_PLACEHOLDER: &str = "Type to queue a follow-up";
 
 #[derive(Debug, Clone)]
 pub struct AppOptions {
@@ -117,6 +122,32 @@ struct Prompt {
     tx: Option<oneshot::Sender<Option<String>>>,
 }
 
+/// A block of the live region's lower part. `rank` 0 never gives way;
+/// on a short screen the others are dropped lowest rank first.
+struct LivePart {
+    rank: u8,
+    lines: Vec<Line>,
+    cursor: Option<(usize, usize)>,
+}
+
+impl LivePart {
+    fn new(rank: u8, lines: Vec<Line>) -> Self {
+        Self {
+            rank,
+            lines,
+            cursor: None,
+        }
+    }
+
+    fn keep(lines: Vec<Line>, cursor: Option<(usize, usize)>) -> Self {
+        Self {
+            rank: 0,
+            lines,
+            cursor,
+        }
+    }
+}
+
 pub struct App {
     pub theme: Theme,
     opts: AppOptions,
@@ -133,6 +164,15 @@ pub struct App {
     cap: u32,
     stats: SessionStats,
     header_shown: bool,
+    /// Model name, route, branch and context window for the status rows.
+    info: SessionInfo,
+    /// Shown on status row 1 and on the input frame. Task 8 reads it from
+    /// the shared mode cell instead.
+    mode: PermissionMode,
+    /// Prompt size of the last model call (fresh + cached input tokens).
+    last_input_tokens: u64,
+    /// A task was sent this session: status row 2 shows the ledger.
+    task_started: bool,
 
     thinking: Option<(u32, Instant)>,
     thinking_text: String,
@@ -173,6 +213,10 @@ impl App {
             cap: 0,
             stats: SessionStats::default(),
             header_shown: false,
+            info: SessionInfo::default(),
+            mode: PermissionMode::AskIrreversible,
+            last_input_tokens: 0,
+            task_started: false,
             thinking: None,
             thinking_text: String::new(),
             stream: Stream::default(),
@@ -218,6 +262,10 @@ impl App {
 
     pub fn set_cap(&mut self, cap: u32) {
         self.cap = cap;
+    }
+
+    pub fn set_session_info(&mut self, info: SessionInfo) {
+        self.info = info;
     }
 
     /// Show or hide the model's thinking stream from now on.
@@ -469,7 +517,19 @@ impl App {
             lines.push(l.truncate(self.usable(), t.glyphs.ellipsis));
         }
         lines.push(Line::new());
-        lines.push(indent(2).push("Keys", t.style(Role::Text).bold()));
+        lines.extend(self.keys_lines());
+        self.commit_block(lines);
+    }
+
+    /// `?` on an empty input: the Keys section of `/help` on its own.
+    pub fn show_keys(&mut self) {
+        let lines = self.keys_lines();
+        self.commit_block(lines);
+    }
+
+    fn keys_lines(&self) -> Vec<Line> {
+        let t = &self.theme;
+        let mut lines = vec![indent(2).push("Keys", t.style(Role::Text).bold())];
         let keys = [
             ("Enter", "send"),
             ("Alt-Enter, Ctrl-J, \\ Enter", "new line"),
@@ -478,6 +538,7 @@ impl App {
             ("Esc", "cancel the running task"),
             ("Ctrl-C", "clear input, cancel, or press twice to quit"),
             ("Ctrl-U / Ctrl-K / Ctrl-W", "delete to start / end / word"),
+            ("?", "these keys, on an empty input"),
         ];
         for (k, d) in keys {
             let mut l = indent(4).push(k, t.style(Role::Muted));
@@ -485,7 +546,7 @@ impl App {
             l.add(d, t.style(Role::Text));
             lines.push(l.truncate(self.usable(), t.glyphs.ellipsis));
         }
-        self.commit_block(lines);
+        lines
     }
 
     // ------------------------------------------------------------------
@@ -520,7 +581,7 @@ impl App {
                     c.edit_located(&step_id, line);
                 }
             }
-            Event::PermissionModeChanged { .. } => {}
+            Event::PermissionModeChanged { mode } => self.mode = mode,
             Event::TurnStarted { turn } => {
                 self.flush_stream();
                 self.stream = Stream::default();
@@ -541,7 +602,8 @@ impl App {
                     }
                 }
             }
-            Event::TurnFinished { .. } => {
+            Event::TurnFinished { usage, .. } => {
+                self.last_input_tokens = usage.input_tokens + usage.cached_input_tokens;
                 self.thinking = None;
                 self.thinking_text.clear();
             }
@@ -993,6 +1055,7 @@ impl App {
         if let UserInput::Text(t) = &input {
             self.echo_user(t);
             self.busy_since = Some(Instant::now());
+            self.task_started = true;
         }
         if tx.send(input).is_err() {
             self.busy_since = None;
@@ -1233,6 +1296,7 @@ impl App {
         let t = self.editor.submit();
         self.echo_user(&t);
         self.busy_since = Some(Instant::now());
+        self.task_started = true;
     }
 
     pub fn on_key(&mut self, key: KeyEvent, burst: bool, now: Instant) {
@@ -1334,6 +1398,7 @@ impl App {
                     self.editor.delete();
                 }
             }
+            KeyCode::Char('?') if !ctrl && !alt && self.editor.is_empty() => self.show_keys(),
             KeyCode::Char(c) if !ctrl => self.editor.insert_char(c),
             _ => {}
         }
@@ -1433,6 +1498,13 @@ impl App {
     // Live region
 
     /// Lay out the live region. Returns lines and the cursor position.
+    ///
+    /// Top to bottom: the upper part (streamed prose, the running chain,
+    /// the thinking stream), the activity line, queued input, the input box
+    /// (or the prompt that replaces it), completions and the status rows.
+    /// On a short screen the upper part gives way first, then queued
+    /// input, completions, status row 2 and the activity line; the input
+    /// box and status row 1 go last.
     pub fn render_live(&self, now: Instant) -> (Vec<Line>, Option<(usize, usize)>) {
         let t = &self.theme;
         let g = t.glyphs;
@@ -1458,178 +1530,144 @@ impl App {
             }
             upper.extend(c.render(t, w, now, opts));
         }
-        if let Some((turn, since)) = self.thinking {
+        if self.thinking.is_some()
+            && self.opts.show_thinking
+            && !self.thinking_text.trim().is_empty()
+        {
             if !upper.is_empty() {
                 upper.push(Line::new());
             }
-            let (glyph, st) = t.coal(frame);
-            let label = if self.stream.mode == StreamMode::Json {
-                "writing a chain"
-            } else {
-                "thinking"
-            };
-            let mut l = indent(2)
-                .push(glyph, st)
-                .push(" ", Style::PLAIN)
-                .push(label, t.style(Role::Text));
-            l.add(
-                format!(
-                    "  turn {turn}  {}",
-                    fmt_duration(now.duration_since(since).as_millis() as u64)
-                ),
-                t.style(Role::Muted),
-            );
-            if self.stream.mode == StreamMode::Json && self.stream.chars > 0 {
-                l.add(
-                    format!("  {} chars", fmt_tokens(self.stream.chars as u64)),
-                    t.style(Role::Muted),
-                );
-            }
-            upper.push(l);
-            if self.opts.show_thinking && !self.thinking_text.trim().is_empty() {
-                let text: String = self
-                    .thinking_text
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                let st = t.style(Role::Muted).italic();
-                let wrapped = wrap_text(&text, st, w, &indent(4), &indent(4));
-                let skip = wrapped.len().saturating_sub(2);
-                upper.extend(wrapped.into_iter().skip(skip));
-            }
-        } else if let Some(since) = self.busy_since
-            && self.chain.is_none()
-            && self.approval.is_none()
-        {
-            let (glyph, st) = t.coal(frame);
-            let label = if self.cancelling {
-                "cancelling"
-            } else {
-                "working"
-            };
-            upper.push(
-                indent(2)
-                    .push(glyph, st)
-                    .push(" ", Style::PLAIN)
-                    .push(label, t.style(Role::Text))
-                    .push(
-                        format!(
-                            "  {}",
-                            fmt_duration(now.duration_since(since).as_millis() as u64)
-                        ),
-                        t.style(Role::Muted),
-                    ),
-            );
-        }
-        if self.cancelling && (self.chain.is_some() || self.thinking.is_some()) {
-            upper.push(
-                indent(2)
-                    .push(g.warn, t.style(Role::Warn))
-                    .push(" cancelling", t.style(Role::Warn)),
-            );
-        }
-        for q in &self.queued {
-            let text = match q {
-                UserInput::Text(s) => s.lines().next().unwrap_or("").to_owned(),
-                UserInput::Command(c) => format!("{c:?}"),
-            };
-            upper.push(indent(2).push("queued  ", t.style(Role::Muted)).push(
-                truncate_str(&text, w.saturating_sub(12), g.ellipsis),
-                t.style(Role::Text),
-            ));
+            let text: String = self
+                .thinking_text
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let st = t.style(Role::Muted).italic();
+            let wrapped = wrap_text(&text, st, w, &indent(4), &indent(4));
+            let skip = wrapped.len().saturating_sub(2);
+            upper.extend(wrapped.into_iter().skip(skip));
         }
         if !upper.is_empty() {
-            if !self.last_commit_blank {
-                upper.insert(0, Line::new());
-            }
             upper.push(Line::new());
         }
-
-        // Lower part: rule, input (or approval), completions, footer.
-        let mut lower: Vec<Line> = Vec::new();
-        let rule_hint = if self.prompt.is_some() {
-            "enter to confirm · esc to cancel"
-        } else if self.picker.is_some() {
-            "↑↓ to move · enter to choose · esc to cancel"
-        } else if self.approval.is_some() {
-            ""
-        } else if self.is_busy() {
-            "esc to cancel"
-        } else {
-            ""
-        };
-        let mut rule = Line::new();
-        let hint_w = if rule_hint.is_empty() {
-            0
-        } else {
-            str_width(rule_hint) + 2
-        };
-        rule.add(
-            g.rule.repeat(w.saturating_sub(hint_w + 1)),
-            t.style(Role::Faint),
-        );
-        if !rule_hint.is_empty() {
-            rule.add(format!(" {rule_hint} "), t.style(Role::Muted));
-            rule.add(g.rule, t.style(Role::Faint));
+        if !self.last_commit_blank {
+            upper.insert(0, Line::new());
         }
-        lower.push(rule);
 
-        let mut cursor = None;
+        // Lower part, anchored to the bottom. `keep` parts never give way;
+        // the others go in rank order, lowest first.
+        let mut parts: Vec<LivePart> = Vec::new();
+        if let Some(l) = self.activity_line(w, now) {
+            parts.push(LivePart::new(4, vec![l]));
+        }
+        let queued: Vec<Line> = self
+            .queued
+            .iter()
+            .map(|q| {
+                let text = match q {
+                    UserInput::Text(s) => s.lines().next().unwrap_or("").to_owned(),
+                    UserInput::Command(c) => format!("{c:?}"),
+                };
+                indent(2).push("queued  ", t.style(Role::Muted)).push(
+                    truncate_str(&text, w.saturating_sub(12), g.ellipsis),
+                    t.style(Role::Text),
+                )
+            })
+            .collect();
+        parts.push(LivePart::new(1, queued));
+
+        let mut status_hint: Option<(String, Role)> = None;
         if let Some(p) = &self.prompt {
             let (rows, cur) = self.render_prompt(p, w);
-            cursor = Some((lower.len() + cur.0, cur.1));
-            lower.extend(rows);
+            parts.push(LivePart::keep(rows, Some(cur)));
+            status_hint = Some(("enter to confirm · esc to cancel".into(), Role::Muted));
         } else if let Some(p) = &self.picker {
-            lower.extend(self.render_picker(p, w));
+            parts.push(LivePart::keep(self.render_picker(p, w), None));
+            status_hint = Some((
+                "↑↓ to move · enter to choose · esc to cancel".into(),
+                Role::Muted,
+            ));
         } else if let Some(a) = &self.approval {
-            lower.extend(self.render_approval(a, w, now));
+            parts.push(LivePart::keep(self.render_approval(a, w, now), None));
         } else {
-            let (rows, (cr, cc)) =
-                self.editor
-                    .render(t, w, if self.is_busy() { "" } else { PLACEHOLDER });
-            cursor = Some((lower.len() + cr, cc));
-            lower.extend(rows);
-            let comps = self.completions();
-            if !comps.is_empty() {
-                let sel = self.completion_sel.min(comps.len() - 1);
-                let name_w = comps
-                    .iter()
-                    .map(|c| str_width(&c.name) + str_width(&c.args) + 2)
-                    .max()
-                    .unwrap_or(8);
-                for (i, c) in comps.iter().enumerate().take(8) {
-                    let picked = i == sel;
-                    let mark = if picked { g.select } else { " " };
-                    let mut l = indent(3)
-                        .push(mark, t.style(Role::Accent))
-                        .push(" ", Style::PLAIN);
-                    l.add(
-                        format!("/{}", c.name),
-                        if picked {
-                            t.style(Role::Accent).bold()
-                        } else {
-                            t.style(Role::Text)
-                        },
-                    );
-                    if !c.args.is_empty() {
-                        l.add(format!(" {}", c.args), t.style(Role::Muted));
-                    }
-                    l.pad_to(5 + name_w + 2);
-                    l.add(c.about.clone(), t.style(Role::Muted));
-                    lower.push(l.truncate(w, g.ellipsis));
-                }
-            }
+            let (rows, cur) = self.input_box(w);
+            parts.push(LivePart::keep(rows, Some(cur)));
+            parts.push(LivePart::new(2, self.completion_rows(w)));
         }
-        lower.push(self.footer(w, now));
+        if let Some((msg, role, _)) = &self.hint {
+            status_hint = Some((msg.clone(), *role));
+        }
 
-        // Fit to the screen: the upper part gives way first, from the top.
-        let max = self.height.saturating_sub(1).max(1);
-        if lower.len() > max {
-            let footer = lower.pop();
-            lower.truncate(max.saturating_sub(1));
-            lower.extend(footer);
-            cursor = cursor.filter(|(r, _)| *r < lower.len());
+        let info = self.status_info();
+        if self.width < status::FOLD_BELOW {
+            let started = self.ledger_started();
+            parts.push(LivePart::keep(
+                vec![status::status_folded(
+                    t,
+                    w,
+                    &info,
+                    &self.stats,
+                    self.mode,
+                    started,
+                )],
+                None,
+            ));
+            if let Some((msg, role)) = status_hint {
+                parts.push(LivePart::new(
+                    3,
+                    vec![status::message_row(t, w, &msg, role)],
+                ));
+            }
+        } else {
+            parts.push(LivePart::keep(
+                vec![status::status_row_1(t, w, &info, self.mode)],
+                None,
+            ));
+            let row_2 = match status_hint {
+                Some((msg, role)) => status::message_row(t, w, &msg, role),
+                None => status::status_row_2(
+                    t,
+                    w,
+                    &self.stats,
+                    self.cap,
+                    self.ctx_pct(),
+                    self.ledger_started(),
+                ),
+            };
+            parts.push(LivePart::new(3, vec![row_2]));
         }
+
+        // Fit to the screen: drop whole parts by rank, then cut what is
+        // left from the top so the bottom rows survive.
+        let max = self.height.saturating_sub(1).max(1);
+        let total = |parts: &[LivePart]| parts.iter().map(|p| p.lines.len()).sum::<usize>();
+        while total(&parts) > max {
+            let Some(i) = parts
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.rank > 0 && !p.lines.is_empty())
+                .min_by_key(|(_, p)| p.rank)
+                .map(|(i, _)| i)
+            else {
+                break;
+            };
+            parts.remove(i);
+        }
+        let mut lower: Vec<Line> = Vec::new();
+        let mut cursor = None;
+        for p in parts {
+            if let Some((r, c)) = p.cursor {
+                cursor = Some((lower.len() + r, c));
+            }
+            lower.extend(p.lines);
+        }
+        if lower.len() > max {
+            let cut = lower.len() - max;
+            lower.drain(..cut);
+            cursor = cursor.filter(|(r, _)| *r >= cut).map(|(r, c)| (r - cut, c));
+        }
+
+        // The upper part gives way first, from the top.
         let room = max.saturating_sub(lower.len());
         if upper.len() > room {
             let cut = upper.len() - room + 1;
@@ -1649,6 +1687,164 @@ impl App {
         let offset = upper.len();
         upper.extend(lower);
         (upper, cursor.map(|(r, c)| (r + offset, c)))
+    }
+
+    /// One line above the input saying what runs, for how long, and how to
+    /// stop it: `● Running c2  step 3 of 5   12.4s … esc to interrupt`.
+    fn activity_line(&self, w: usize, now: Instant) -> Option<Line> {
+        if self.approval.is_some() || self.picker.is_some() || self.prompt.is_some() {
+            return None;
+        }
+        let t = &self.theme;
+        let elapsed = |since: Instant| fmt_duration(now.duration_since(since).as_millis() as u64);
+        let (glyph, coal) = t.coal(self.frame_no(now));
+        let mut l = indent(2).push(glyph, coal).push(" ", Style::PLAIN);
+        if self.cancelling {
+            l.add("cancelling", t.style(Role::Warn));
+            if let Some(since) = self.busy_since {
+                l.add(format!("   {}", elapsed(since)), t.style(Role::Muted));
+            }
+            return Some(l.truncate(w, t.glyphs.ellipsis));
+        }
+        if let Some((turn, since)) = self.thinking {
+            let label = if self.stream.mode == StreamMode::Json {
+                "writing a chain"
+            } else {
+                "thinking"
+            };
+            l.add(label, t.style(Role::Text).bold());
+            l.add(format!("  turn {turn}"), t.style(Role::Muted));
+            if self.stream.mode == StreamMode::Json && self.stream.chars > 0 {
+                l.add(
+                    format!("  {} chars", fmt_tokens(self.stream.chars as u64)),
+                    t.style(Role::Muted),
+                );
+            }
+            l.add(format!("   {}", elapsed(since)), t.style(Role::Muted));
+        } else if let Some(c) = self.chain.as_ref().filter(|c| !c.is_finished()) {
+            l.add(format!("Running {}", c.id), t.style(Role::Text).bold());
+            if let Some(i) = c.steps.iter().position(|s| s.state == StepState::Running) {
+                l.add(
+                    format!("  step {} of {}", i + 1, c.steps.len()),
+                    t.style(Role::Text),
+                );
+            }
+            let since = self.busy_since.unwrap_or(c.started);
+            l.add(format!("   {}", elapsed(since)), t.style(Role::Muted));
+        } else if let Some(since) = self.busy_since {
+            l.add("working", t.style(Role::Text).bold());
+            l.add(format!("   {}", elapsed(since)), t.style(Role::Muted));
+        } else {
+            return None;
+        }
+        if self.is_busy() {
+            let hint = "esc to interrupt";
+            let hw = str_width(hint);
+            if l.width() + 3 + hw <= w {
+                l.pad_to(w - hw);
+                l.add(hint, t.style(Role::Muted));
+            }
+        }
+        Some(l.truncate(w, t.glyphs.ellipsis))
+    }
+
+    /// The rounded input frame with the editor inside. In bypass the frame
+    /// turns flare and says so in its title. Returns the rows and the
+    /// cursor within them.
+    fn input_box(&self, w: usize) -> (Vec<Line>, (usize, usize)) {
+        let t = &self.theme;
+        let bypass = self.mode == PermissionMode::Autonomous;
+        let (border, title) = if bypass {
+            let st = t.style(Role::Surprise);
+            let title =
+                Line::styled("! bypass", st.bold()).push(" runs everything without asking", st);
+            (st, Some(title))
+        } else {
+            (t.style(Role::Faint), None)
+        };
+        let (placeholder, prompt_style) = if self.is_busy() {
+            (BUSY_PLACEHOLDER, t.style(Role::Muted))
+        } else {
+            (PLACEHOLDER, t.style(Role::Accent).bold())
+        };
+        let inner = frame::boxed_rows_inner_width(w);
+        let (rows, (cr, cc)) = self.editor.render_box(t, inner, placeholder, prompt_style);
+        let framed = frame::boxed(t, w, border, title, &rows);
+        // One row for the top border, two columns for `│ `.
+        (framed, (cr + 1, (cc + 2).min(w.saturating_sub(1))))
+    }
+
+    /// Slash-command completions under the input box.
+    fn completion_rows(&self, w: usize) -> Vec<Line> {
+        let t = &self.theme;
+        let g = t.glyphs;
+        let comps = self.completions();
+        let mut out = Vec::new();
+        if comps.is_empty() {
+            return out;
+        }
+        let sel = self.completion_sel.min(comps.len() - 1);
+        let name_w = comps
+            .iter()
+            .map(|c| str_width(&c.name) + str_width(&c.args) + 2)
+            .max()
+            .unwrap_or(8);
+        for (i, c) in comps.iter().enumerate().take(8) {
+            let picked = i == sel;
+            let mark = if picked { g.select } else { " " };
+            let mut l = indent(3)
+                .push(mark, t.style(Role::Accent))
+                .push(" ", Style::PLAIN);
+            l.add(
+                format!("/{}", c.name),
+                if picked {
+                    t.style(Role::Accent).bold()
+                } else {
+                    t.style(Role::Text)
+                },
+            );
+            if !c.args.is_empty() {
+                l.add(format!(" {}", c.args), t.style(Role::Muted));
+            }
+            l.pad_to(5 + name_w + 2);
+            l.add(c.about.clone(), t.style(Role::Muted));
+            out.push(l.truncate(w, g.ellipsis));
+        }
+        out
+    }
+
+    /// Session info for the status rows, falling back to the raw model spec
+    /// and the `SessionStarted` cwd until the CLI sends a [`SessionInfo`].
+    fn status_info(&self) -> SessionInfo {
+        let mut info = SessionInfo {
+            model_display: self.info.model_display.clone(),
+            route: self.info.route.clone(),
+            cwd: self.info.cwd.clone(),
+            branch: self.info.branch.clone(),
+            ..SessionInfo::default()
+        };
+        if info.model_display.is_empty() {
+            info.model_display = self.model.clone();
+            info.route.clear();
+        }
+        if info.cwd.is_empty() {
+            info.cwd = self.cwd.clone();
+        }
+        info
+    }
+
+    /// Status row 2 shows the ledger once a task has been sent.
+    fn ledger_started(&self) -> bool {
+        self.task_started || self.stats.turns > 0
+    }
+
+    /// How full the context window was on the last model call.
+    fn ctx_pct(&self) -> Option<u32> {
+        let window = self.info.context_window.filter(|w| *w > 0)?;
+        if self.last_input_tokens == 0 {
+            return None;
+        }
+        Some(((self.last_input_tokens as f64 / window as f64) * 100.0).round() as u32)
     }
 
     fn render_approval(&self, a: &Approval, w: usize, now: Instant) -> Vec<Line> {
@@ -1749,92 +1945,6 @@ impl App {
         let l = l.truncate(w, g.ellipsis);
         (vec![l], (0, col.min(w.saturating_sub(1))))
     }
-
-    /// The status bar.
-    fn footer(&self, w: usize, now: Instant) -> Line {
-        let t = &self.theme;
-        let g = t.glyphs;
-        if let Some((msg, role, _)) = &self.hint {
-            return indent(1).push(
-                truncate_str(msg, w.saturating_sub(2), g.ellipsis),
-                t.style(*role),
-            );
-        }
-        let _ = now;
-        let s = &self.stats;
-        // Segments in priority order; the least important drop first.
-        let mut segs: Vec<(u8, Line)> = Vec::new();
-        if !self.model.is_empty() {
-            segs.push((3, Line::styled(self.model.clone(), t.style(Role::Text))));
-        }
-        let turns = Line::new()
-            .push("turns ", t.style(Role::Muted))
-            .push(s.turns.to_string(), t.style(Role::Text));
-        segs.push((1, turns));
-        if s.turns_saved > 0 {
-            segs.push((5, savings_bar(t, s.turns, s.turns_saved, 10)));
-            let mut l = Line::new().push("saved ", t.style(Role::Muted));
-            l.add(s.turns_saved.to_string(), t.style(Role::Pass));
-            l.add(
-                format!(" ({}%)", (s.savings_ratio() * 100.0).round() as u32),
-                t.style(Role::Pass),
-            );
-            segs.push((1, l));
-        }
-        if s.chains > 0 {
-            segs.push((
-                4,
-                Line::new().push("clean ", t.style(Role::Muted)).push(
-                    format!("{}%", (s.clean_rate() * 100.0).round() as u32),
-                    t.style(Role::Text),
-                ),
-            ));
-        }
-        if self.cap > 0 {
-            segs.push((
-                2,
-                Line::new()
-                    .push("cap ", t.style(Role::Muted))
-                    .push(self.cap.to_string(), t.style(Role::Text)),
-            ));
-        }
-        if let Some(cost) = self.cost_label() {
-            segs.push((6, Line::styled(cost, t.style(Role::Muted))));
-        }
-        let tokens = s.input_tokens + s.cached_input_tokens + s.output_tokens;
-        if tokens > 0 {
-            segs.push((
-                7,
-                Line::new()
-                    .push(fmt_tokens(tokens), t.style(Role::Text))
-                    .push(" tokens", t.style(Role::Muted)),
-            ));
-        }
-        let gap = "   ";
-        loop {
-            let total: usize = 1
-                + segs.iter().map(|(_, l)| l.width()).sum::<usize>()
-                + gap.len() * segs.len().saturating_sub(1);
-            if total <= w || segs.len() <= 1 {
-                break;
-            }
-            let worst = segs
-                .iter()
-                .enumerate()
-                .max_by_key(|(_, (p, _))| *p)
-                .map(|(i, _)| i)
-                .unwrap_or(0);
-            segs.remove(worst);
-        }
-        let mut l = indent(1);
-        for (i, (_, seg)) in segs.into_iter().enumerate() {
-            if i > 0 {
-                l.add(gap, Style::PLAIN);
-            }
-            l.extend(seg);
-        }
-        l.truncate(w, g.ellipsis)
-    }
 }
 
 /// `▰▰▰▱▱▱▱▱▱▱`: model calls used (ember) against calls saved (gold).
@@ -1874,7 +1984,7 @@ pub fn fmt_tokens(n: u64) -> String {
     }
 }
 
-fn short_home(path: &str) -> String {
+pub(crate) fn short_home(path: &str) -> String {
     let home = std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
         .unwrap_or_default();
@@ -2353,11 +2463,9 @@ mod tests {
     }
 
     #[test]
-    fn footer_drops_segments_to_fit() {
-        let mut a = app();
-        a.set_model("claude-code:opus");
-        a.set_cap(8);
-        a.stats = SessionStats {
+    fn status_row_2_drops_segments_to_fit() {
+        let t = Theme::builtin("ember", ColorDepth::None, &Glyphs::UNICODE);
+        let stats = SessionStats {
             turns: 4,
             turns_saved: 9,
             chains: 4,
@@ -2367,16 +2475,424 @@ mod tests {
             max_chain_len: 8,
             ..Default::default()
         };
-        let wide = a.footer(120, Instant::now()).plain_text();
+        let wide = crate::status::status_row_2(&t, 120, &stats, 8, Some(14), true);
+        let text = wide.plain_text();
         assert!(
-            wide.contains("saved 9 (69%)")
-                && wide.contains("subscription")
-                && wide.contains("43.9k tokens"),
-            "{wide}"
+            text.contains("calls 4")
+                && text.contains("saved 9 (69%)")
+                && text.contains("clean 75%")
+                && text.contains("cap 8")
+                && text.contains("ctx 14%")
+                && text.contains("43.9k tokens")
+                && text.trim_end().ends_with("? shortcuts"),
+            "{text}"
         );
-        let narrow = a.footer(40, Instant::now());
-        assert!(narrow.width() <= 40);
-        assert!(narrow.plain_text().contains("saved 9"));
+        assert!(wide.width() <= 120);
+        let narrow = crate::status::status_row_2(&t, 40, &stats, 8, Some(14), true);
+        assert!(narrow.width() <= 40, "{}", narrow.plain_text());
+        assert!(
+            narrow.plain_text().contains("saved 9"),
+            "{}",
+            narrow.plain_text()
+        );
+    }
+
+    // ------------------------------------------------------------------
+    // Live region chrome
+
+    fn info() -> crate::SessionInfo {
+        crate::SessionInfo {
+            model_display: "Opus 5.5".into(),
+            route: "claude-code".into(),
+            auth: "subscription".into(),
+            cwd: "/srv/code/tokenly".into(),
+            branch: Some("main".into()),
+            context_window: Some(200_000),
+            last_task: None,
+        }
+    }
+
+    fn sized(width: usize, height: usize) -> App {
+        let theme = Theme::builtin("ember", ColorDepth::None, &Glyphs::UNICODE);
+        let mut a = App::new(theme, AppOptions::default(), width, height);
+        a.set_session_info(info());
+        a
+    }
+
+    fn chain_of(n: usize) -> Chain {
+        serde_json::from_str(&format!(
+            r#"{{"steps":[{}]}}"#,
+            (1..=n)
+                .map(|i| format!(
+                    r#"{{"id":"s{i}","do":"shell","cmd":"echo {i}","expect":{{"exit":0}}}}"#
+                ))
+                .collect::<Vec<_>>()
+                .join(",")
+        ))
+        .unwrap()
+    }
+
+    /// Submit a task so the app is busy, as the CLI would see it.
+    fn start_task(a: &mut App) {
+        let (tx, rx) = oneshot::channel();
+        std::mem::forget(rx);
+        a.request_input(tx);
+        type_str(a, "fix it");
+        a.on_key(key(KeyCode::Enter), false, Instant::now());
+        assert!(a.is_busy());
+        a.take_commits();
+    }
+
+    fn finished_stats() -> SessionStats {
+        SessionStats {
+            turns: 2,
+            turns_saved: 3,
+            chains: 1,
+            clean_chains: 1,
+            input_tokens: 20_000,
+            cached_input_tokens: 4_000,
+            output_tokens: 900,
+            max_chain_len: 6,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn idle_live_region_layout() {
+        let a = sized(100, 30);
+        let (live, cursor) = a.render_live(Instant::now());
+        let t = texts(&live);
+        assert_eq!(t.len(), 5, "{t:#?}");
+        assert!(t[0].starts_with('╭') && t[0].ends_with('╮'), "{t:#?}");
+        assert!(
+            t[1].starts_with("│ ›  Describe a task, or type / for commands"),
+            "{t:#?}"
+        );
+        assert!(t[1].ends_with('│'));
+        assert!(t[2].starts_with('╰') && t[2].ends_with('╯'));
+        for row in &live[..3] {
+            assert_eq!(row.width(), a.usable());
+        }
+        for needle in ["Opus 5.5", "claude-code", "tokenly", "(main)"] {
+            assert!(t[3].contains(needle), "{needle}: {}", t[3]);
+        }
+        assert!(t[3].ends_with("mode auto (shift+tab)"), "{}", t[3]);
+        assert!(t[4].contains("enter send"), "{}", t[4]);
+        assert!(t[4].ends_with("? shortcuts"), "{}", t[4]);
+        assert_eq!(cursor, Some((1, 4)));
+    }
+
+    #[test]
+    fn model_falls_back_to_the_raw_spec() {
+        let theme = Theme::builtin("ember", ColorDepth::None, &Glyphs::UNICODE);
+        let mut a = App::new(theme, AppOptions::default(), 100, 30);
+        a.set_model("claude-code:opus");
+        let (live, _) = a.render_live(Instant::now());
+        let t = texts(&live);
+        assert!(t[3].contains("claude-code:opus"), "{t:#?}");
+    }
+
+    #[test]
+    fn busy_shows_activity_line() {
+        let mut a = sized(100, 30);
+        start_task(&mut a);
+        let now = Instant::now();
+        a.on_event(
+            Event::ChainParsed {
+                chain_id: "c2".into(),
+                chain: chain_of(5),
+            },
+            now,
+        );
+        a.on_event(
+            Event::StepStarted {
+                chain_id: "c2".into(),
+                step_id: "s3".into(),
+                summary: "echo 3".into(),
+            },
+            now,
+        );
+        let (live, cursor) = a.render_live(now);
+        let t = texts(&live);
+        let i = t
+            .iter()
+            .position(|l| l.contains("Running c2"))
+            .unwrap_or_else(|| panic!("{t:#?}"));
+        assert!(t[i].contains("step 3 of 5"), "{}", t[i]);
+        assert!(t[i].ends_with("esc to interrupt"), "{}", t[i]);
+        // The box follows the activity line, with the busy placeholder.
+        assert!(t[i + 1].starts_with('╭'), "{t:#?}");
+        assert!(t[i + 2].contains("›  Type to queue a follow-up"), "{t:#?}");
+        assert_eq!(cursor, Some((i + 2, 4)));
+        // The rule and its old "esc to cancel" hint are gone.
+        assert!(!t.iter().any(|l| l.contains("esc to cancel")), "{t:#?}");
+    }
+
+    #[test]
+    fn thinking_shows_in_the_activity_line() {
+        let mut a = sized(100, 30);
+        start_task(&mut a);
+        let now = Instant::now();
+        a.on_event(Event::TurnStarted { turn: 2 }, now);
+        let (live, _) = a.render_live(now);
+        let t = texts(&live);
+        let row = t
+            .iter()
+            .find(|l| l.contains("thinking"))
+            .unwrap_or_else(|| panic!("{t:#?}"));
+        assert!(
+            row.contains("turn 2") && row.ends_with("esc to interrupt"),
+            "{row}"
+        );
+    }
+
+    #[test]
+    fn ledger_after_first_task() {
+        let mut a = sized(100, 30);
+        start_task(&mut a);
+        let now = Instant::now();
+        a.on_event(
+            Event::TurnFinished {
+                turn: 2,
+                usage: prometheus_protocol::Usage {
+                    input_tokens: 20_000,
+                    cached_input_tokens: 8_000,
+                    ..Default::default()
+                },
+                latency_ms: 900,
+            },
+            now,
+        );
+        a.on_event(
+            Event::TaskFinished {
+                summary: "Done".into(),
+                stats: finished_stats(),
+            },
+            now,
+        );
+        let (live, _) = a.render_live(now);
+        let t = texts(&live);
+        let last = t.last().unwrap();
+        for needle in [
+            "calls 2",
+            "▰▰▱▱▱",
+            "saved 3 (60%)",
+            "clean 100%",
+            "cap 6",
+            "ctx 14%",
+        ] {
+            assert!(last.contains(needle), "{needle}: {last}");
+        }
+        assert!(last.ends_with("? shortcuts"), "{last}");
+        assert!(!last.contains("enter send"), "{last}");
+    }
+
+    #[test]
+    fn hint_replaces_status_row_2() {
+        let mut a = sized(100, 30);
+        a.on_key(ctrl('c'), false, Instant::now());
+        let (live, _) = a.render_live(Instant::now());
+        let t = texts(&live);
+        assert!(
+            t.last().unwrap().contains("Press Ctrl-C again to quit"),
+            "{t:#?}"
+        );
+        assert!(t[t.len() - 2].contains("mode auto"), "{t:#?}");
+    }
+
+    #[test]
+    fn bypass_titles_and_colors_input_box() {
+        let theme = Theme::builtin("ember", ColorDepth::TrueColor, &Glyphs::UNICODE);
+        let mut a = App::new(theme, AppOptions::default(), 100, 30);
+        a.set_session_info(info());
+        a.mode = PermissionMode::Autonomous;
+        let (live, _) = a.render_live(Instant::now());
+        let t = texts(&live);
+        assert!(
+            t[0].contains("! bypass runs everything without asking"),
+            "{t:#?}"
+        );
+        let surprise = a.theme.style(Role::Surprise);
+        assert_eq!(live[0].spans[0].style, surprise);
+        assert_eq!(live[1].spans[0].style, surprise);
+        assert_eq!(live[2].spans[0].style, surprise);
+        assert!(t[3].ends_with("! bypass (shift+tab)"), "{}", t[3]);
+        let bang = live[3]
+            .spans
+            .iter()
+            .find(|s| s.text.contains("! bypass"))
+            .unwrap();
+        assert_eq!(bang.style, surprise.bold());
+
+        // Out of bypass the frame is faint and untitled.
+        a.mode = PermissionMode::AskMutating;
+        let (live, _) = a.render_live(Instant::now());
+        assert_eq!(live[0].spans[0].style, a.theme.style(Role::Faint));
+        assert!(!live[0].plain_text().contains("bypass"));
+        assert!(
+            live[3]
+                .plain_text()
+                .trim_end()
+                .ends_with("mode ask (shift+tab)")
+        );
+    }
+
+    #[test]
+    fn narrow_folds_status_rows() {
+        let mut a = sized(68, 30);
+        let (live, _) = a.render_live(Instant::now());
+        let t = texts(&live);
+        assert_eq!(t.len(), 4, "{t:#?}");
+        let row = &t[3];
+        assert!(
+            row.contains("Opus 5.5") && row.contains("tokenly (main)"),
+            "{row}"
+        );
+        assert!(!row.contains("claude-code"), "{row}");
+        assert!(row.ends_with("mode auto"), "{row}");
+
+        a.on_event(
+            Event::TaskFinished {
+                summary: "Done".into(),
+                stats: finished_stats(),
+            },
+            Instant::now(),
+        );
+        a.take_commits();
+        let (live, _) = a.render_live(Instant::now());
+        let t = texts(&live);
+        let row = t.last().unwrap();
+        assert!(row.contains("▰▰▱▱▱ 3 saved"), "{t:#?}");
+        assert!(row.ends_with("mode auto"), "{row}");
+        assert_eq!(t.iter().filter(|l| l.contains("mode auto")).count(), 1);
+    }
+
+    #[test]
+    fn short_terminal_keeps_input_and_status() {
+        let mut a = sized(80, 10);
+        start_task(&mut a);
+        let now = Instant::now();
+        a.on_event(
+            Event::ChainParsed {
+                chain_id: "c1".into(),
+                chain: chain_of(20),
+            },
+            now,
+        );
+        let (live, cursor) = a.render_live(now);
+        let t = texts(&live);
+        assert!(live.len() <= 9, "{t:#?}");
+        assert!(t[0].contains("more lines above"), "{t:#?}");
+        let n = t.len();
+        assert!(t[n - 5].starts_with('╭'), "{t:#?}");
+        assert!(t[n - 4].starts_with("│ ›"), "{t:#?}");
+        assert!(t[n - 3].starts_with('╰'), "{t:#?}");
+        assert!(t[n - 2].contains("mode auto"), "{t:#?}");
+        assert_eq!(cursor, Some((n - 4, 4)));
+
+        // Shorter still: the upper part, the activity line and status
+        // row 2 give way; the box and status row 1 stay.
+        a.resize(80, 5);
+        let (live, cursor) = a.render_live(now);
+        let t = texts(&live);
+        assert_eq!(t.len(), 4, "{t:#?}");
+        assert!(t[0].starts_with('╭') && t[2].starts_with('╰'), "{t:#?}");
+        assert!(t[3].contains("mode auto"), "{t:#?}");
+        assert_eq!(cursor, Some((1, 4)));
+    }
+
+    #[test]
+    fn multi_line_input_grows_the_box() {
+        let mut a = sized(100, 30);
+        type_str(&mut a, "one");
+        a.on_key(key(KeyCode::Enter), true, Instant::now());
+        type_str(&mut a, "two");
+        let (live, cursor) = a.render_live(Instant::now());
+        let t = texts(&live);
+        assert!(t[1].starts_with("│ › one"), "{t:#?}");
+        assert!(t[2].starts_with("│   two"), "{t:#?}");
+        assert!(t[3].starts_with('╰'), "{t:#?}");
+        assert_eq!(cursor, Some((2, 7)));
+    }
+
+    #[test]
+    fn every_live_row_fits() {
+        for width in [40, 68, 100, 160] {
+            for mode in [PermissionMode::AskIrreversible, PermissionMode::Autonomous] {
+                let mut a = sized(width, 40);
+                a.mode = mode;
+                a.set_session_info(crate::SessionInfo {
+                    cwd: "/srv/a/very/long/path/to/some/deeply/nested/project/tokenly".into(),
+                    branch: Some("feature/a-rather-long-branch-name-for-testing".into()),
+                    ..info()
+                });
+                let check = |a: &App, what: &str| {
+                    let (live, _) = a.render_live(Instant::now());
+                    for l in &live {
+                        assert!(
+                            l.width() <= a.usable(),
+                            "{width} cols, {what}: {:?} is {} wide",
+                            l.plain_text(),
+                            l.width()
+                        );
+                    }
+                };
+                check(&a, "idle");
+                start_task(&mut a);
+                a.on_event(
+                    Event::ChainParsed {
+                        chain_id: "c2".into(),
+                        chain: chain_of(5),
+                    },
+                    Instant::now(),
+                );
+                a.on_event(
+                    Event::StepStarted {
+                        chain_id: "c2".into(),
+                        step_id: "s3".into(),
+                        summary: "echo 3".into(),
+                    },
+                    Instant::now(),
+                );
+                type_str(&mut a, &"a long follow-up message ".repeat(8));
+                check(&a, "busy");
+                a.on_event(
+                    Event::TaskFinished {
+                        summary: "Done".into(),
+                        stats: SessionStats {
+                            turns: 40,
+                            turns_saved: 90,
+                            chains: 30,
+                            clean_chains: 25,
+                            input_tokens: 4_000_000,
+                            output_tokens: 300_000,
+                            max_chain_len: 12,
+                            ..Default::default()
+                        },
+                    },
+                    Instant::now(),
+                );
+                check(&a, "ledger");
+                a.on_key(ctrl('c'), false, Instant::now());
+                check(&a, "hint");
+            }
+        }
+    }
+
+    #[test]
+    fn question_mark_shows_keys() {
+        let mut a = sized(100, 30);
+        a.on_key(key(KeyCode::Char('?')), false, Instant::now());
+        let t = texts(&a.take_commits());
+        assert!(t.iter().any(|l| l.trim() == "Keys"), "{t:#?}");
+        assert!(t.iter().any(|l| l.contains("Enter") && l.contains("send")));
+        assert!(!t.iter().any(|l| l.trim() == "Commands"), "{t:#?}");
+        assert!(a.editor.is_empty());
+
+        type_str(&mut a, "why");
+        a.on_key(key(KeyCode::Char('?')), false, Instant::now());
+        assert_eq!(a.editor.text(), "why?");
+        assert!(a.take_commits().is_empty());
     }
 
     #[test]

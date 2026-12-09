@@ -1,5 +1,5 @@
 //! Inline terminal UI for Prometheus: the live chain rail, streaming text,
-//! approvals, the input line, slash commands and the footer, in the
+//! approvals, the input box, slash commands and the status rows, in the
 //! `ember`, `ash` and `mono` themes.
 //!
 //! The UI runs on its own thread and owns the terminal. Everything else
@@ -30,6 +30,7 @@ pub mod input;
 pub mod markdown;
 pub mod rail;
 pub mod screen;
+pub mod status;
 pub mod style;
 pub mod theme;
 pub mod wrap;
@@ -60,6 +61,36 @@ pub use theme::{ColorDepth, Glyphs, Role, Theme};
 
 use app::{App, AppOptions, FRAME};
 use screen::Screen;
+
+/// Where the session runs, for the status rows and the welcome card. The
+/// CLI assembles it; until it arrives the UI falls back to the raw model
+/// spec and the `SessionStarted` cwd.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SessionInfo {
+    /// Human model name, e.g. "Opus 5.5".
+    pub model_display: String,
+    /// How the model is reached, e.g. "claude-code".
+    pub route: String,
+    /// Kind of credentials, e.g. "subscription" or "api key".
+    pub auth: String,
+    pub cwd: String,
+    pub branch: Option<String>,
+    /// Context window of the model in tokens, when known.
+    pub context_window: Option<u32>,
+    pub last_task: Option<LastTask>,
+}
+
+/// The last task finished in this workspace, from a previous session.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LastTask {
+    pub summary: String,
+    /// Model calls it took.
+    pub turns: u32,
+    /// Model calls a one-action-per-turn loop would have taken.
+    pub baseline: u32,
+    /// When it finished, e.g. "yesterday".
+    pub age: String,
+}
 
 /// How the UI behaves. Build it from the config with
 /// [`TuiOptions::from_config`] and fill in the handles.
@@ -142,6 +173,7 @@ pub(crate) enum Msg {
     Error(String),
     Lines(Vec<Line>),
     SetModel(String),
+    SetSessionInfo(Box<SessionInfo>),
     SetCap(u32),
     SetShowThinking(bool),
     SetCommands(Vec<CommandSpec>),
@@ -331,17 +363,24 @@ impl Tui {
         self.send(Msg::Lines(lines));
     }
 
-    /// Update the model name shown in the footer (after `/model`).
+    /// Update the model spec (after `/model`). The status rows show it
+    /// until a [`SessionInfo`] with a display name arrives.
     pub fn set_model(&self, model: &str) {
         self.send(Msg::SetModel(model.to_owned()));
     }
 
-    /// Update the chain cap shown in the footer (after `/cap`).
+    /// Update the model name, route, cwd, branch and context window shown
+    /// in the status rows.
+    pub fn set_session_info(&self, info: SessionInfo) {
+        self.send(Msg::SetSessionInfo(Box::new(info)));
+    }
+
     /// Show or hide the model's thinking stream.
     pub fn set_show_thinking(&self, on: bool) {
         self.send(Msg::SetShowThinking(on));
     }
 
+    /// Update the chain cap shown in the status rows (after `/cap`).
     pub fn set_cap(&self, cap: u32) {
         self.send(Msg::SetCap(cap));
     }
@@ -560,6 +599,7 @@ fn render_loop(
                 Msg::Error(s) => app.error(&s),
                 Msg::Lines(l) => app.commit_raw(l),
                 Msg::SetModel(m) => app.set_model(&m),
+                Msg::SetSessionInfo(info) => app.set_session_info(*info),
                 Msg::SetCap(c) => app.set_cap(c),
                 Msg::SetShowThinking(on) => app.set_show_thinking(on),
                 Msg::SetCommands(c) => app.set_extensions(c),

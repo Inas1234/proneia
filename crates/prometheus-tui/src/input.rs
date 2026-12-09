@@ -254,9 +254,42 @@ impl Editor {
         width: usize,
         placeholder: &str,
     ) -> (Vec<Line>, (usize, usize)) {
+        let prompt = format!(" {} ", theme.glyphs.prompt);
+        self.render_with(
+            theme,
+            width,
+            placeholder,
+            &prompt,
+            theme.style(Role::Accent).bold(),
+            "",
+        )
+    }
+
+    /// Lay the editor out for the inside of the input box: `› ` and the
+    /// text, wrapped rows hanging under it. The placeholder starts one cell
+    /// after the cursor so the cursor never covers its first letter.
+    pub fn render_box(
+        &self,
+        theme: &Theme,
+        width: usize,
+        placeholder: &str,
+        prompt_style: Style,
+    ) -> (Vec<Line>, (usize, usize)) {
+        let prompt = format!("{} ", theme.glyphs.prompt);
+        self.render_with(theme, width, placeholder, &prompt, prompt_style, " ")
+    }
+
+    fn render_with(
+        &self,
+        theme: &Theme,
+        width: usize,
+        placeholder: &str,
+        prompt: &str,
+        prompt_style: Style,
+        placeholder_gap: &str,
+    ) -> (Vec<Line>, (usize, usize)) {
         let g = theme.glyphs;
-        let prompt = format!(" {} ", g.prompt);
-        let pw = crate::style::str_width(&prompt);
+        let pw = crate::style::str_width(prompt);
         let avail = width.saturating_sub(pw).max(4);
         let (rows, (crow, ccol)) = layout(&self.text, self.cursor, avail);
         // Scroll so the cursor row is visible.
@@ -264,7 +297,7 @@ impl Editor {
         let mut out = Vec::new();
         for (i, row) in rows.iter().enumerate().skip(first).take(MAX_INPUT_ROWS) {
             let lead = if i == 0 {
-                Line::styled(prompt.clone(), theme.style(Role::Accent).bold())
+                Line::styled(prompt, prompt_style)
             } else {
                 Line::styled(" ".repeat(pw), Style::PLAIN)
             };
@@ -276,8 +309,10 @@ impl Editor {
             && !placeholder.is_empty()
             && let Some(l) = out.first_mut()
         {
+            let gap = crate::style::str_width(placeholder_gap);
+            l.add(placeholder_gap, Style::PLAIN);
             l.add(
-                crate::style::truncate_str(placeholder, avail, g.ellipsis),
+                crate::style::truncate_str(placeholder, avail.saturating_sub(gap), g.ellipsis),
                 theme.style(Role::Muted),
             );
         }
@@ -420,5 +455,23 @@ mod tests {
         let (lines, pos) = e.render(&theme, 40, "Describe a task");
         assert_eq!(lines[0].plain_text(), " › Describe a task");
         assert_eq!(pos, (0, 3));
+    }
+
+    #[test]
+    fn box_layout_puts_the_placeholder_after_the_cursor() {
+        let theme = Theme::plain(&crate::theme::Glyphs::UNICODE);
+        let mut e = Editor::new();
+        let st = theme.style(Role::Accent);
+        let (lines, pos) = e.render_box(&theme, 40, "Describe a task", st);
+        assert_eq!(lines[0].plain_text(), "›  Describe a task");
+        assert_eq!(pos, (0, 2));
+        e.insert_str("ab\ncd");
+        let (lines, pos) = e.render_box(&theme, 40, "Describe a task", st);
+        assert_eq!(texts(&lines), vec!["› ab", "  cd"]);
+        assert_eq!(pos, (1, 4));
+    }
+
+    fn texts(lines: &[Line]) -> Vec<String> {
+        lines.iter().map(|l| l.plain_text()).collect()
     }
 }
