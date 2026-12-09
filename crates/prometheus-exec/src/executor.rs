@@ -1,10 +1,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use prometheus_protocol::config::PermissionMode;
+use prometheus_protocol::config::{ModeCell, PermissionMode};
 use prometheus_protocol::event::NoticeLevel;
 use prometheus_protocol::validate::{ValidationContext, validate, validate_step};
 use prometheus_protocol::{
@@ -39,6 +39,9 @@ pub struct Executor {
     tool_names: Vec<String>,
     predicate_names: Vec<String>,
     shell: Shell,
+    mode: ModeCell,
+    /// The mode seen at the start of the previous chain, to log changes.
+    last_mode: Mutex<Option<PermissionMode>>,
 }
 
 impl Executor {
@@ -67,6 +70,7 @@ impl Executor {
         tool_names.sort();
         let mut predicate_names: Vec<String> = predicates.keys().cloned().collect();
         predicate_names.sort();
+        let mode = ModeCell::new(config.safety.mode);
         Ok(Self {
             workspace,
             config,
@@ -79,7 +83,62 @@ impl Executor {
             tool_names,
             predicate_names,
             shell: detect_shell().clone(),
+            mode,
+            last_mode: Mutex::new(None),
         })
+    }
+
+    /// Share `cell` as the permission mode, so it can be switched while the
+    /// executor runs. The next chain picks the new value up.
+    pub fn with_mode(mut self, cell: ModeCell) -> Self {
+        self.mode = cell;
+        self
+    }
+
+    /// The live permission mode (a handle to the shared cell).
+    pub fn mode(&self) -> ModeCell {
+        self.mode.clone()
+    }
+
+    /// Log a mode switch once, at the start of the first chain that runs
+    /// under the new mode. The first value seen is recorded silently.
+    fn note_mode(&self, cx: &RunContext<'_>) {
+        let now = self.mode.get();
+        let prev = self.last_mode.lock().unwrap().replace(now);
+        if prev.is_some_and(|p| p != now) {
+            cx.events.emit(Event::PermissionModeChanged { mode: now });
+        }
+    }
+
+    /// Tell the UI where an edit step's `find` text sits, matching it the
+    /// way `edit` does (including its CRLF tolerance). Silent when the file
+    /// or the text cannot be found.
+    fn locate_edit(&self, step: &Step, cx: &RunContext<'_>) {
+        let Action::Edit { path, find, .. } = &step.action else {
+            return;
+        };
+        if find.is_empty() {
+            return;
+        }
+        let Ok(content) = std::fs::read_to_string(resolve(&self.workspace, path)) else {
+            return;
+        };
+        let mut at = content.find(find.as_str());
+        if at.is_none()
+            && content.contains("\r\n")
+            && find.contains('\n')
+            && !find.contains("\r\n")
+        {
+            at = content.find(find.replace('\n', "\r\n").as_str());
+        }
+        if let Some(at) = at {
+            let line = 1 + content[..at].matches('\n').count() as u32;
+            cx.events.emit(Event::EditLocated {
+                chain_id: cx.chain_id.to_owned(),
+                step_id: step.id.clone(),
+                line,
+            });
+        }
     }
 
     pub fn workspace(&self) -> &Path {
@@ -120,7 +179,7 @@ impl Executor {
                 .map(|(s, _)| format!("{} {}", s.id, render::one_line(&s.action.summary(), 80)))
                 .collect()
         };
-        match self.config.safety.mode {
+        match self.mode.get() {
             PermissionMode::Autonomous => None,
             PermissionMode::AskIrreversible => {
                 let l = list(&|c| c == SideEffect::Irreversible);
@@ -587,6 +646,9 @@ impl Executor {
             .iter()
             .map(|s| self.classifier.classify(s))
             .collect();
+        for step in &chain.steps {
+            self.locate_edit(step, cx);
+        }
         if let Some(reason) = self.approval_reason(&chain, &classes) {
             let request_id = format!("{}-approval", cx.chain_id);
             cx.events.emit(Event::ApprovalRequested {
@@ -622,7 +684,7 @@ impl Executor {
     /// Whether steps may start before the whole chain is known: nothing may
     /// need approval up front, and no extension may rewrite the chain.
     fn starts_early(&self) -> bool {
-        !matches!(self.config.safety.mode, PermissionMode::AskMutating)
+        !matches!(self.mode.get(), PermissionMode::AskMutating)
             && self.extensions.iter().all(|e| !e.rewrites_chains())
     }
 
@@ -675,6 +737,7 @@ impl Executor {
             let dl = *deadline.get_or_insert_with(|| Instant::now() + self.chain_limit());
             st.reports.push(pending_report(&step));
             classes.push(class);
+            self.locate_edit(&step, &cx);
             if self.run_one(i, &step, class, &mut st, dl, &cx).await {
                 halted = true;
             }
@@ -762,6 +825,7 @@ impl Executor {
         if st.surprise.is_none() {
             let dl = deadline.unwrap_or_else(|| Instant::now() + self.chain_limit());
             for (i, step) in chain.steps.iter().enumerate().skip(ran) {
+                self.locate_edit(step, &cx);
                 if self.run_one(i, step, all[i], &mut st, dl, &cx).await {
                     break;
                 }
@@ -1276,6 +1340,7 @@ impl ChainRunner for Executor {
     }
 
     async fn run(&self, chain: Chain, cx: RunContext<'_>) -> ChainReport {
+        self.note_mode(&cx);
         let started = std::time::Instant::now();
         // 1. Extension hooks: rewrite or block.
         let chain = match self.hooks(chain, &cx).await {
@@ -1288,6 +1353,7 @@ impl ChainRunner for Executor {
     }
 
     async fn run_streamed(&self, feed: &mut dyn StepFeed, cx: RunContext<'_>) -> StreamedRun {
+        self.note_mode(&cx);
         if !self.starts_early() {
             loop {
                 match feed.next().await {

@@ -1458,3 +1458,176 @@ async fn non_rewriting_extensions_allow_early_starts() {
     assert_eq!(report(r).outcome, ChainOutcome::Clean);
     ex.end_task().await.unwrap();
 }
+
+// --- runtime permission mode and EditLocated ---------------------------------
+
+use prometheus_protocol::config::ModeCell;
+
+/// Approves everything and counts how often it was asked.
+struct CountingApprover(Mutex<u32>);
+#[async_trait]
+impl Approver for CountingApprover {
+    async fn approve(&self, _: &str, _: &Chain, _: &str) -> bool {
+        *self.0.lock().unwrap() += 1;
+        true
+    }
+}
+
+fn mode_executor(ws: &Path, start: PermissionMode) -> (Executor, ModeCell) {
+    let mut cfg = config();
+    cfg.safety.mode = start;
+    let cell = ModeCell::new(start);
+    (executor(ws, cfg, vec![]).with_mode(cell.clone()), cell)
+}
+
+fn edit_chain(find: &str) -> Chain {
+    chain(&format!(
+        r#"{{"steps":[{{"id":"s1","do":"edit","path":"src/a.txt","find":"{find}","replace":"X","expect":{{"applied":1}}}}]}}"#
+    ))
+}
+
+fn read_chain() -> Chain {
+    chain(r#"{"steps":[{"id":"s1","do":"read","path":"src/a.txt"}]}"#)
+}
+
+fn mode_events(ev: &Events) -> Vec<usize> {
+    ev.0.lock()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| matches!(e, Event::PermissionModeChanged { .. }))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+fn located(ev: &Events) -> Vec<(usize, u32)> {
+    ev.0.lock()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, e)| match e {
+            Event::EditLocated { line, .. } => Some((i, *line)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn mode_change_applies_to_next_chain() {
+    let d = repo();
+    write(&d.path().join("src/a.txt"), "a\nb\nc\n");
+    let (ex, cell) = mode_executor(d.path(), PermissionMode::AskMutating);
+    let ask = CountingApprover(Mutex::new(0));
+    let ev = Events::default();
+    let r = run_with(&ex, edit_chain("a"), &ev, &ask, &Cancel::new()).await;
+    assert_eq!(r.outcome, ChainOutcome::Clean, "{}", r.model_text);
+    assert_eq!(*ask.0.lock().unwrap(), 1);
+    cell.set(PermissionMode::Autonomous);
+    assert_eq!(ex.mode().get(), PermissionMode::Autonomous);
+    let r = run_with(&ex, edit_chain("b"), &ev, &ask, &Cancel::new()).await;
+    assert_eq!(r.outcome, ChainOutcome::Clean, "{}", r.model_text);
+    assert_eq!(*ask.0.lock().unwrap(), 1, "no second approval");
+}
+
+#[tokio::test]
+async fn mode_change_is_logged_once() {
+    let d = repo();
+    write(&d.path().join("src/a.txt"), "a\nb\nc\n");
+    let (ex, cell) = mode_executor(d.path(), PermissionMode::AskMutating);
+    let ask = CountingApprover(Mutex::new(0));
+    let ev = Events::default();
+    run_with(&ex, edit_chain("a"), &ev, &ask, &Cancel::new()).await;
+    assert!(mode_events(&ev).is_empty(), "first value is silent");
+    run_with(&ex, edit_chain("b"), &ev, &ask, &Cancel::new()).await;
+    assert!(mode_events(&ev).is_empty(), "unchanged mode is silent");
+    cell.set(PermissionMode::Autonomous);
+    let before = ev.0.lock().unwrap().len();
+    run_with(&ex, edit_chain("c"), &ev, &ask, &Cancel::new()).await;
+    run_with(&ex, read_chain(), &ev, &ask, &Cancel::new()).await;
+    let at = mode_events(&ev);
+    assert_eq!(at.len(), 1);
+    assert_eq!(at[0], before, "logged before the chain's first event");
+    assert!(matches!(
+        ev.0.lock().unwrap()[at[0]],
+        Event::PermissionModeChanged {
+            mode: PermissionMode::Autonomous
+        }
+    ));
+}
+
+#[tokio::test]
+async fn edit_located_before_approval() {
+    let d = repo();
+    write(&d.path().join("src/a.txt"), "a\nb\nc\n");
+    let (ex, _cell) = mode_executor(d.path(), PermissionMode::AskMutating);
+    let ev = Events::default();
+    run_with(&ex, edit_chain("b"), &ev, &AutoApprove, &Cancel::new()).await;
+    let loc = located(&ev);
+    assert_eq!(loc.len(), 1);
+    assert_eq!(loc[0].1, 2);
+    let asked = ev
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .position(|e| matches!(e, Event::ApprovalRequested { .. }))
+        .unwrap();
+    assert!(loc[0].0 < asked);
+}
+
+#[tokio::test]
+async fn edit_located_skipped_when_missing() {
+    let d = repo();
+    write(&d.path().join("src/a.txt"), "a\nb\nc\n");
+    let (ex, _cell) = mode_executor(d.path(), PermissionMode::Autonomous);
+    let ev = Events::default();
+    let r = run(&ex, edit_chain("zzz"), &ev).await;
+    assert!(located(&ev).is_empty());
+    assert!(
+        matches!(r.outcome, ChainOutcome::Surprise { .. }),
+        "{:?}",
+        r.outcome
+    );
+    let ev = Events::default();
+    let r = run(
+        &ex,
+        chain(
+            r#"{"steps":[{"id":"s1","do":"edit","path":"nope.txt","find":"a","replace":"b","expect":{"applied":1}}]}"#,
+        ),
+        &ev,
+    )
+    .await;
+    assert!(located(&ev).is_empty());
+    assert!(
+        matches!(r.outcome, ChainOutcome::Surprise { .. }),
+        "{:?}",
+        r.outcome
+    );
+}
+
+#[tokio::test]
+async fn edit_located_in_streamed_run() {
+    let d = repo();
+    write(&d.path().join("src/a.txt"), "a\nb\nc\n");
+    let (ex, _cell) = mode_executor(d.path(), PermissionMode::Autonomous);
+    ex.begin_task("t").await.unwrap();
+    let ev = Events::default();
+    let c = edit_chain("c");
+    let (tx, mut f) = feed();
+    tx.send(FeedItem::Step(c.steps[0].clone())).unwrap();
+    tx.send(FeedItem::Done(Ok(c.clone()))).unwrap();
+    let r = report(stream(&ex, &mut f, &ev, &AutoApprove).await);
+    assert_eq!(r.outcome, ChainOutcome::Clean, "{}", r.model_text);
+    let loc = located(&ev);
+    assert_eq!(loc.len(), 1);
+    assert_eq!(loc[0].1, 3);
+    let st = ev
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .position(|e| matches!(e, Event::StepStarted { step_id, .. } if step_id == "s1"))
+        .unwrap();
+    assert!(loc[0].0 < st);
+    ex.end_task().await.unwrap();
+}
