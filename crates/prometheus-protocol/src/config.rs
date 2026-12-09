@@ -368,13 +368,9 @@ mod tests {
 
     #[test]
     fn toml_accepts_mode_aliases() {
-        let c: Config = toml::from_str("[safety]
-mode = \"bypass\"
-").unwrap();
+        let c: Config = toml::from_str("[safety]\nmode = \"bypass\"\n").unwrap();
         assert_eq!(c.safety.mode, PermissionMode::Autonomous);
-        let c: Config = toml::from_str("[safety]
-mode = \"ask-mutating\"
-").unwrap();
+        let c: Config = toml::from_str("[safety]\nmode = \"ask-mutating\"\n").unwrap();
         assert_eq!(c.safety.mode, PermissionMode::AskMutating);
     }
 
