@@ -413,6 +413,8 @@ async fn command(
     match cmd {
         UiCommand::Quit => return Ok(false),
         UiCommand::Help => {}
+        // Handled inside the TUI; never returned here.
+        UiCommand::Mode(_) => {}
         UiCommand::Cap(n) => match agent.as_mut() {
             Some(a) => {
                 let c = a.set_chain_cap(n);

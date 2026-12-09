@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use prometheus_protocol::config::PermissionMode;
+use prometheus_protocol::config::{ModeCell, PermissionMode};
 use prometheus_protocol::event::NoticeLevel;
 use prometheus_protocol::{
     Cancel, Chain, ChainOutcome, ChainReport, Event, SessionStats, SideEffect,
@@ -36,6 +36,14 @@ pub const FRAME: Duration = Duration::from_millis(90);
 const DOUBLE_PRESS: Duration = Duration::from_millis(2000);
 const PLACEHOLDER: &str = "Describe a task, or type / for commands";
 const BUSY_PLACEHOLDER: &str = "Type to queue a follow-up";
+/// How long status row 2 explains a mode after a switch.
+const MODE_HINT: Duration = Duration::from_secs(3);
+/// The modes in shift+tab order, as the `/mode` picker lists them.
+const MODES: [PermissionMode; 3] = [
+    PermissionMode::AskMutating,
+    PermissionMode::AskIrreversible,
+    PermissionMode::Autonomous,
+];
 
 #[derive(Debug, Clone)]
 pub struct AppOptions {
@@ -90,13 +98,33 @@ impl Default for Stream {
 
 struct Approval {
     chain_id: String,
-    headline: String,
-    detail: Vec<(String, Role)>,
+    /// What the chain will do: files changed, steps that cannot be undone.
+    summary: Vec<(String, Role)>,
     reason: String,
+    /// Keys offered, top to bottom: `y a n` in ask, `y n` otherwise. Fixed
+    /// when the prompt opens; a later mode change does not re-evaluate it.
+    choices: Vec<char>,
+    sel: usize,
     tx: Option<oneshot::Sender<bool>>,
     /// Demo mode: answer by itself at this time.
     auto: Option<(Instant, char)>,
     chosen: Option<(char, Instant)>,
+}
+
+fn approval_label(key: char) -> &'static str {
+    match key {
+        'y' => "Run it",
+        'a' => "Run it, and switch to auto: chains that can be undone stop asking",
+        _ => "Don't run it",
+    }
+}
+
+/// The confirm shown before the first switch into bypass. Choice 0 is
+/// `n` (stay), preselected; choice 1 is `y`.
+struct BypassConfirm {
+    /// The mode kept on `n` or Esc.
+    from: PermissionMode,
+    sel: usize,
 }
 
 /// One row of a [`Picker`].
@@ -112,6 +140,9 @@ struct Picker {
     items: Vec<PickItem>,
     sel: usize,
     tx: Option<oneshot::Sender<Option<usize>>>,
+    /// The `/mode` picker: the choice switches the mode instead of
+    /// answering the CLI.
+    modes: bool,
 }
 
 /// An inline single-line prompt, e.g. for an API key (optionally masked).
@@ -123,11 +154,13 @@ struct Prompt {
 }
 
 /// A block of the live region's lower part. `rank` 0 never gives way;
-/// on a short screen the others are dropped lowest rank first.
+/// on a short screen the others are dropped lowest rank first. A part
+/// with `shrink` forms takes them, largest first, before anything is cut.
 struct LivePart {
     rank: u8,
     lines: Vec<Line>,
     cursor: Option<(usize, usize)>,
+    shrink: Vec<Vec<Line>>,
 }
 
 impl LivePart {
@@ -136,6 +169,7 @@ impl LivePart {
             rank,
             lines,
             cursor: None,
+            shrink: Vec::new(),
         }
     }
 
@@ -144,6 +178,7 @@ impl LivePart {
             rank: 0,
             lines,
             cursor,
+            shrink: Vec::new(),
         }
     }
 }
@@ -166,9 +201,15 @@ pub struct App {
     header_shown: bool,
     /// Model name, route, branch and context window for the status rows.
     info: SessionInfo,
-    /// Shown on status row 1 and on the input frame. Task 8 reads it from
-    /// the shared mode cell instead.
-    mode: PermissionMode,
+    /// The session's permission mode, shared with the executor: shift+tab,
+    /// `/mode` and answering `a` write it; the executor reads it per chain.
+    mode_cell: ModeCell,
+    /// Bypass was confirmed (or the session started in it): switching to
+    /// it again needs no confirm.
+    bypass_confirmed: bool,
+    confirm: Option<BypassConfirm>,
+    /// The mode just switched to, explained on status row 2 until then.
+    mode_hint: Option<(PermissionMode, Instant)>,
     /// Prompt size of the last model call (fresh + cached input tokens).
     last_input_tokens: u64,
     /// A task was sent this session: status row 2 shows the ledger.
@@ -181,7 +222,6 @@ pub struct App {
     approval: Option<Approval>,
     picker: Option<Picker>,
     prompt: Option<Prompt>,
-    pub approve_all: bool,
 
     editor: Editor,
     completion_sel: usize,
@@ -214,7 +254,10 @@ impl App {
             stats: SessionStats::default(),
             header_shown: false,
             info: SessionInfo::default(),
-            mode: PermissionMode::AskIrreversible,
+            mode_cell: ModeCell::new(PermissionMode::AskIrreversible),
+            bypass_confirmed: false,
+            confirm: None,
+            mode_hint: None,
             last_input_tokens: 0,
             task_started: false,
             thinking: None,
@@ -224,7 +267,6 @@ impl App {
             approval: None,
             picker: None,
             prompt: None,
-            approve_all: false,
             editor: Editor::new(),
             completion_sel: 0,
             extensions: Vec::new(),
@@ -265,7 +307,80 @@ impl App {
     }
 
     pub fn set_session_info(&mut self, info: SessionInfo) {
+        // Another model: the last reading was against a different window.
+        if info.context_window != self.info.context_window {
+            self.last_input_tokens = 0;
+        }
         self.info = info;
+    }
+
+    /// Share the session's mode cell. Starting in bypass counts as having
+    /// confirmed it.
+    pub fn set_mode_cell(&mut self, cell: ModeCell) {
+        if cell.get() == PermissionMode::Autonomous {
+            self.bypass_confirmed = true;
+        }
+        self.mode_cell = cell;
+    }
+
+    pub fn mode(&self) -> PermissionMode {
+        self.mode_cell.get()
+    }
+
+    /// Switch to `m` (shift+tab, `/mode`, the mode picker). The first
+    /// switch into bypass opens a confirm instead.
+    pub fn request_mode(&mut self, m: PermissionMode, now: Instant) {
+        let from = self.mode();
+        if m == PermissionMode::Autonomous && from != m && !self.bypass_confirmed {
+            self.confirm = Some(BypassConfirm { from, sel: 0 });
+            return;
+        }
+        self.set_mode(m, now);
+    }
+
+    fn set_mode(&mut self, m: PermissionMode, now: Instant) {
+        self.mode_cell.set(m);
+        self.mode_hint = Some((m, now + MODE_HINT));
+        self.hint = None;
+    }
+
+    fn open_mode_picker(&mut self) {
+        let current = self.mode();
+        let items = MODES
+            .iter()
+            .map(|m| PickItem {
+                label: m.ui_name().into(),
+                hint: m.description().into(),
+            })
+            .collect();
+        self.picker = Some(Picker {
+            title: "Permission mode".into(),
+            items,
+            sel: MODES.iter().position(|m| *m == current).unwrap_or(0),
+            tx: None,
+            modes: true,
+        });
+    }
+
+    fn confirm_key(&mut self, key: KeyCode, now: Instant) {
+        let Some(c) = &mut self.confirm else { return };
+        match key {
+            KeyCode::Char('y' | 'Y') => self.answer_confirm(true, now),
+            KeyCode::Char('n' | 'N') | KeyCode::Esc => self.answer_confirm(false, now),
+            KeyCode::Up | KeyCode::Down | KeyCode::Char('k' | 'j') => c.sel = 1 - c.sel,
+            KeyCode::Enter => {
+                let yes = c.sel == 1;
+                self.answer_confirm(yes, now);
+            }
+            _ => {}
+        }
+    }
+
+    fn answer_confirm(&mut self, yes: bool, now: Instant) {
+        if self.confirm.take().is_some() && yes {
+            self.bypass_confirmed = true;
+            self.set_mode(PermissionMode::Autonomous, now);
+        }
     }
 
     /// Show or hide the model's thinking stream from now on.
@@ -298,6 +413,7 @@ impl App {
             || self.busy_since.is_some()
             || self.chain.as_ref().is_some_and(|c| c.is_animating(now))
             || self.hint.is_some()
+            || self.mode_hint.is_some()
             || self
                 .approval
                 .as_ref()
@@ -581,7 +697,8 @@ impl App {
                     c.edit_located(&step_id, line);
                 }
             }
-            Event::PermissionModeChanged { mode } => self.mode = mode,
+            // The mode is read from the shared cell when drawing.
+            Event::PermissionModeChanged { .. } => {}
             Event::TurnStarted { turn } => {
                 self.flush_stream();
                 self.stream = Stream::default();
@@ -1078,10 +1195,6 @@ impl App {
         tx: oneshot::Sender<bool>,
         auto: Option<(Duration, char)>,
     ) {
-        if self.approve_all && auto.is_none() {
-            let _ = tx.send(true);
-            return;
-        }
         if let Some(c) = self.chain.as_mut().filter(|c| c.id == chain_id) {
             c.set_effects(effects);
             c.show_effects = true;
@@ -1133,11 +1246,19 @@ impl App {
             ));
         }
         let now = Instant::now();
+        // `a` moves ask up to auto; from auto the next step is bypass,
+        // which has its own confirm.
+        let choices = if self.mode() == PermissionMode::AskMutating {
+            vec!['y', 'a', 'n']
+        } else {
+            vec!['y', 'n']
+        };
         self.approval = Some(Approval {
             chain_id: chain_id.to_owned(),
-            headline: format!("Run {chain_id}?"),
-            detail,
+            summary: detail,
             reason: sanitize(reason),
+            choices,
+            sel: 0,
             tx: Some(tx),
             auto: auto.map(|(d, c)| (now + d, c)),
             chosen: None,
@@ -1156,7 +1277,13 @@ impl App {
             let _ = tx.send(None);
             return;
         }
-        self.picker = Some(Picker { title: title.to_owned(), items, sel: 0, tx: Some(tx) });
+        self.picker = Some(Picker {
+            title: title.to_owned(),
+            items,
+            sel: 0,
+            tx: Some(tx),
+            modes: false,
+        });
     }
 
     /// Open a single-line prompt. `mask` hides the typed characters.
@@ -1164,7 +1291,7 @@ impl App {
         self.prompt = Some(Prompt { label: label.to_owned(), mask, buf: String::new(), tx: Some(tx) });
     }
 
-    fn picker_key(&mut self, key: KeyCode) {
+    fn picker_key(&mut self, key: KeyCode, now: Instant) {
         let Some(p) = &mut self.picker else { return };
         let n = p.items.len();
         match key {
@@ -1173,22 +1300,25 @@ impl App {
             KeyCode::Char(c @ '1'..='9') => {
                 let i = c as usize - '1' as usize;
                 if i < n {
-                    self.resolve_picker(Some(i));
+                    self.resolve_picker(Some(i), now);
                 }
             }
             KeyCode::Enter => {
                 let sel = p.sel;
-                self.resolve_picker(Some(sel));
+                self.resolve_picker(Some(sel), now);
             }
-            KeyCode::Esc => self.resolve_picker(None),
+            KeyCode::Esc => self.resolve_picker(None, now),
             _ => {}
         }
     }
 
-    fn resolve_picker(&mut self, choice: Option<usize>) {
-        if let Some(mut p) = self.picker.take()
-            && let Some(tx) = p.tx.take()
-        {
+    fn resolve_picker(&mut self, choice: Option<usize>, now: Instant) {
+        let Some(mut p) = self.picker.take() else { return };
+        if p.modes {
+            if let Some(m) = choice.and_then(|i| MODES.get(i)) {
+                self.request_mode(*m, now);
+            }
+        } else if let Some(tx) = p.tx.take() {
             let _ = tx.send(choice);
         }
     }
@@ -1217,33 +1347,47 @@ impl App {
         }
     }
 
+    /// Answer with `key` if the prompt offers it: `y` and `a` run the
+    /// chain, `n` declines, and `a` also switches the session to auto.
     fn answer_approval(&mut self, key: char, now: Instant) {
         let Some(a) = &mut self.approval else { return };
         if a.chosen.is_some() {
             return;
         }
-        let approved = match key {
-            'y' | 'Y' => true,
-            'a' | 'A' => {
-                self.approve_all = true;
-                true
-            }
-            'n' | 'N' => false,
-            _ => return,
+        let key = key.to_ascii_lowercase();
+        let Some(i) = a.choices.iter().position(|c| *c == key) else {
+            return;
         };
         if let Some(tx) = a.tx.take() {
-            let _ = tx.send(approved);
+            let _ = tx.send(key != 'n');
         }
-        a.chosen = Some((key.to_ascii_lowercase(), now));
+        a.sel = i;
+        a.chosen = Some((key, now));
         let id = a.chain_id.clone();
         if let Some(c) = self.chain.as_mut().filter(|c| c.id == id) {
             c.show_effects = false;
         }
-        if key.eq_ignore_ascii_case(&'a') {
-            self.notice(
-                NoticeLevel::Info,
-                "Approving every chain for the rest of this session.",
-            );
+        if key == 'a' {
+            self.set_mode(PermissionMode::AskIrreversible, now);
+        }
+    }
+
+    fn approval_key(&mut self, key: KeyCode, now: Instant) {
+        let Some(a) = &mut self.approval else { return };
+        if a.chosen.is_some() {
+            return;
+        }
+        let n = a.choices.len();
+        match key {
+            KeyCode::Char(c) => self.answer_approval(c, now),
+            KeyCode::Up => a.sel = (a.sel + n - 1) % n,
+            KeyCode::Down => a.sel = (a.sel + 1) % n,
+            KeyCode::Enter => {
+                let k = a.choices[a.sel];
+                self.answer_approval(k, now);
+            }
+            KeyCode::Esc => self.answer_approval('n', now),
+            _ => {}
         }
     }
 
@@ -1266,10 +1410,13 @@ impl App {
         if self.hint.as_ref().is_some_and(|(_, _, t)| now >= *t) {
             self.hint = None;
         }
+        if self.mode_hint.is_some_and(|(_, t)| now >= t) {
+            self.mode_hint = None;
+        }
     }
 
     pub fn on_paste(&mut self, s: &str) {
-        if self.approval.is_none() {
+        if self.approval.is_none() && self.confirm.is_none() {
             self.editor.insert_str(s);
             self.completion_sel = 0;
         }
@@ -1277,6 +1424,11 @@ impl App {
 
     /// Plain (non-interactive) mode: a whole line from stdin.
     pub fn on_line(&mut self, line: &str, now: Instant) {
+        if self.confirm.is_some() {
+            let c = line.trim().chars().next().unwrap_or('n');
+            self.confirm_key(KeyCode::Char(c), now);
+            return;
+        }
         if self.approval.is_some() {
             if let Some(c) = line.trim().chars().next() {
                 self.answer_approval(c, now);
@@ -1314,16 +1466,21 @@ impl App {
             return;
         }
         if self.picker.is_some() {
-            self.picker_key(key.code);
+            self.picker_key(key.code, now);
+            return;
+        }
+        if self.confirm.is_some() {
+            self.confirm_key(key.code, now);
+            return;
+        }
+        // shift+tab cycles the mode, even while an approval waits: the
+        // pending prompt keeps its choices and is not answered by it.
+        if key.code == KeyCode::BackTab {
+            self.request_mode(self.mode().next(), now);
             return;
         }
         if self.approval.is_some() {
-            match key.code {
-                KeyCode::Char(c) => self.answer_approval(c, now),
-                KeyCode::Esc => self.answer_approval('n', now),
-                KeyCode::Enter => self.answer_approval('y', now),
-                _ => {}
-            }
+            self.approval_key(key.code, now);
             return;
         }
         let completions = self.completions();
@@ -1398,7 +1555,9 @@ impl App {
                     self.editor.delete();
                 }
             }
-            KeyCode::Char('?') if !ctrl && !alt && self.editor.is_empty() => self.show_keys(),
+            KeyCode::Char('?') if !ctrl && !alt && !burst && self.editor.is_empty() => {
+                self.show_keys()
+            }
             KeyCode::Char(c) if !ctrl => self.editor.insert_char(c),
             _ => {}
         }
@@ -1417,7 +1576,9 @@ impl App {
         if self.prompt.is_some() {
             self.resolve_prompt(None);
         } else if self.picker.is_some() {
-            self.resolve_picker(None);
+            self.resolve_picker(None, now);
+        } else if self.confirm.is_some() {
+            self.answer_confirm(false, now);
         } else if self.approval.is_some() {
             self.answer_approval('n', now);
         } else if !self.editor.is_empty() {
@@ -1471,6 +1632,22 @@ impl App {
                     self.editor.submit();
                     self.request_quit();
                 }
+                Ok(UiCommand::Mode(arg)) => match arg.as_deref() {
+                    None => {
+                        self.editor.submit();
+                        self.open_mode_picker();
+                    }
+                    Some(name) => match PermissionMode::from_ui_name(name) {
+                        Some(m) => {
+                            self.editor.submit();
+                            self.request_mode(m, now);
+                        }
+                        None => {
+                            let msg = format!("Unknown mode {name}: use ask, auto or bypass");
+                            self.hint = Some((msg, Role::Warn, now + Duration::from_secs(4)));
+                        }
+                    },
+                },
                 Ok(cmd) => {
                     self.editor.submit();
                     self.deliver(UserInput::Command(cmd));
@@ -1576,26 +1753,43 @@ impl App {
             .collect();
         parts.push(LivePart::new(1, queued));
 
-        let mut status_hint: Option<(String, Role)> = None;
+        let mode = self.mode();
+        let mut status_hint: Option<Line> = None;
         if let Some(p) = &self.prompt {
             let (rows, cur) = self.render_prompt(p, w);
             parts.push(LivePart::keep(rows, Some(cur)));
-            status_hint = Some(("enter to confirm · esc to cancel".into(), Role::Muted));
-        } else if let Some(p) = &self.picker {
-            parts.push(LivePart::keep(self.render_picker(p, w), None));
-            status_hint = Some((
-                "↑↓ to move · enter to choose · esc to cancel".into(),
+            status_hint = Some(status::message_row(
+                t,
+                w,
+                "enter to confirm · esc to cancel",
                 Role::Muted,
             ));
+        } else if let Some(p) = &self.picker {
+            parts.push(LivePart::keep(self.render_picker(p, w), None));
+            status_hint = Some(status::message_row(
+                t,
+                w,
+                "↑↓ to move · enter to choose · esc to cancel",
+                Role::Muted,
+            ));
+        } else if let Some(c) = &self.confirm {
+            parts.push(self.render_confirm(c, w, now));
+            let esc = format!("esc stays in {}", c.from.ui_name());
+            status_hint = Some(status::choice_hint(t, w, &['y', 'n'], &esc));
         } else if let Some(a) = &self.approval {
-            parts.push(LivePart::keep(self.render_approval(a, w, now), None));
+            parts.push(self.render_approval(a, w, now));
+            status_hint = Some(status::choice_hint(t, w, &a.choices, "esc declines"));
         } else {
             let (rows, cur) = self.input_box(w);
             parts.push(LivePart::keep(rows, Some(cur)));
             parts.push(LivePart::new(2, self.completion_rows(w)));
         }
         if let Some((msg, role, _)) = &self.hint {
-            status_hint = Some((msg.clone(), *role));
+            status_hint = Some(status::message_row(t, w, msg, *role));
+        } else if status_hint.is_none()
+            && let Some((m, _)) = self.mode_hint
+        {
+            status_hint = Some(status::mode_hint(t, w, m));
         }
 
         let info = self.status_info();
@@ -1607,24 +1801,21 @@ impl App {
                     w,
                     &info,
                     &self.stats,
-                    self.mode,
+                    mode,
                     started,
                 )],
                 None,
             ));
-            if let Some((msg, role)) = status_hint {
-                parts.push(LivePart::new(
-                    3,
-                    vec![status::message_row(t, w, &msg, role)],
-                ));
+            if let Some(row) = status_hint {
+                parts.push(LivePart::new(3, vec![row]));
             }
         } else {
             parts.push(LivePart::keep(
-                vec![status::status_row_1(t, w, &info, self.mode)],
+                vec![status::status_row_1(t, w, &info, mode)],
                 None,
             ));
             let row_2 = match status_hint {
-                Some((msg, role)) => status::message_row(t, w, &msg, role),
+                Some(row) => row,
                 None => status::status_row_2(
                     t,
                     w,
@@ -1637,8 +1828,9 @@ impl App {
             parts.push(LivePart::new(3, vec![row_2]));
         }
 
-        // Fit to the screen: drop whole parts by rank, then cut what is
-        // left from the top so the bottom rows survive.
+        // Fit to the screen: drop whole parts by rank, then shrink a framed
+        // prompt to its title and choices, then cut what is left from the
+        // top so the bottom rows survive.
         let max = self.height.saturating_sub(1).max(1);
         let total = |parts: &[LivePart]| parts.iter().map(|p| p.lines.len()).sum::<usize>();
         while total(&parts) > max {
@@ -1652,6 +1844,12 @@ impl App {
                 break;
             };
             parts.remove(i);
+        }
+        while total(&parts) > max {
+            let Some(p) = parts.iter_mut().find(|p| !p.shrink.is_empty()) else {
+                break;
+            };
+            p.lines = p.shrink.remove(0);
         }
         let mut lower: Vec<Line> = Vec::new();
         let mut cursor = None;
@@ -1692,7 +1890,11 @@ impl App {
     /// One line above the input saying what runs, for how long, and how to
     /// stop it: `● Running c2  step 3 of 5   12.4s … esc to interrupt`.
     fn activity_line(&self, w: usize, now: Instant) -> Option<Line> {
-        if self.approval.is_some() || self.picker.is_some() || self.prompt.is_some() {
+        if self.approval.is_some()
+            || self.confirm.is_some()
+            || self.picker.is_some()
+            || self.prompt.is_some()
+        {
             return None;
         }
         let t = &self.theme;
@@ -1753,7 +1955,7 @@ impl App {
     /// cursor within them.
     fn input_box(&self, w: usize) -> (Vec<Line>, (usize, usize)) {
         let t = &self.theme;
-        let bypass = self.mode == PermissionMode::Autonomous;
+        let bypass = self.mode() == PermissionMode::Autonomous;
         let (border, title) = if bypass {
             let st = t.style(Role::Surprise);
             let title =
@@ -1847,54 +2049,133 @@ impl App {
         Some(((self.last_input_tokens as f64 / window as f64) * 100.0).round() as u32)
     }
 
-    fn render_approval(&self, a: &Approval, w: usize, now: Instant) -> Vec<Line> {
+    /// The approval frame in ember: `Run chain c2?`, the summary, then
+    /// the choices.
+    fn render_approval(&self, a: &Approval, w: usize, now: Instant) -> LivePart {
         let t = &self.theme;
-        let g = t.glyphs;
-        let mut out = Vec::new();
-        let mut l = indent(1)
-            .push(g.ask, t.style(Role::Accent).bold())
-            .push(" ", Style::PLAIN);
-        l.add(a.headline.clone(), t.style(Role::Text).bold());
-        for (d, role) in &a.detail {
-            l.add("  ", Style::PLAIN);
-            l.add(d.clone(), t.style(*role));
+        let inner = frame::boxed_rows_inner_width(w);
+        let mut text = Vec::new();
+        if !a.summary.is_empty() {
+            let mut l = Line::new();
+            for (i, (d, role)) in a.summary.iter().enumerate() {
+                if i > 0 {
+                    l.add("  ", Style::PLAIN);
+                }
+                l.add(d.clone(), t.style(*role));
+            }
+            text.extend(wrap(&l, inner, &Line::new(), &Line::new()));
         }
-        out.extend(wrap(&l, w, &Line::new(), &indent(3)));
         if !a.reason.is_empty() {
-            out.extend(wrap_text(
+            text.extend(wrap_text(
                 &a.reason,
                 t.style(Role::Muted),
-                w,
-                &indent(3),
-                &indent(3),
+                inner,
+                &Line::new(),
+                &Line::new(),
             ));
         }
-        let mut keys = indent(3);
-        for (k, label) in [('y', "run"), ('n', "don't run"), ('a', "always run")] {
-            let chosen = a.chosen.is_some_and(|(c, _)| c == k);
-            let flash = a.chosen.is_some_and(|(c, at)| {
-                c == k && now.duration_since(at) < Duration::from_millis(350)
-            });
-            let key_style = if flash {
-                t.style(Role::PassFlash)
-            } else if chosen {
-                t.style(Role::Pass).bold()
-            } else {
-                t.style(Role::Accent).bold()
-            };
-            keys.add(k.to_string(), key_style);
-            keys.add(
-                format!(" {label}"),
-                if chosen {
-                    t.style(Role::Text)
+        let choices: Vec<(char, String)> = a
+            .choices
+            .iter()
+            .map(|k| (*k, approval_label(*k).to_owned()))
+            .collect();
+        let title = Line::styled(
+            format!("Run chain {}?", a.chain_id),
+            t.style(Role::Accent).bold(),
+        );
+        let border = t.style(Role::Accent);
+        self.choice_frame(w, border, title, text, &choices, a.sel, a.chosen, now)
+    }
+
+    /// The confirm before the first switch into bypass, in flare.
+    fn render_confirm(&self, c: &BypassConfirm, w: usize, now: Instant) -> LivePart {
+        let t = &self.theme;
+        let flare = t.style(Role::Surprise);
+        let (text, code) = (t.style(Role::Text), t.style(Role::Code));
+        let body = Line::styled(
+            "Prometheus will run every chain without asking, including steps that cannot be undone: ",
+            text,
+        )
+        .push("git push", code)
+        .push(", deploys, ", text)
+        .push("kubectl", code)
+        .push(", anything matched by ", text)
+        .push("safety.irreversible", code)
+        .push(
+            ". File edits are still checkpointed. Meant for a sandbox or a throwaway branch.",
+            text,
+        );
+        let inner = frame::boxed_rows_inner_width(w);
+        let rows = wrap(&body, inner, &Line::new(), &Line::new());
+        let choices = [
+            ('n', format!("Stay in {}", c.from.ui_name())),
+            ('y', "Bypass until this session ends".to_owned()),
+        ];
+        let title = Line::styled("! Switch to bypass?", flare.bold());
+        self.choice_frame(w, flare, title, rows, &choices, c.sel, None, now)
+    }
+
+    /// A rounded frame holding `text`, a blank row and one row per choice
+    /// (`› y  Run it`). On a short screen the text rows give way from the
+    /// bottom, so the title and the choices stay.
+    #[allow(clippy::too_many_arguments)]
+    fn choice_frame(
+        &self,
+        w: usize,
+        border: Style,
+        title: Line,
+        text: Vec<Line>,
+        choices: &[(char, String)],
+        sel: usize,
+        chosen: Option<(char, Instant)>,
+        now: Instant,
+    ) -> LivePart {
+        let t = &self.theme;
+        let rows: Vec<Line> = choices
+            .iter()
+            .enumerate()
+            .map(|(i, (k, label))| {
+                let picked = i == sel;
+                let flash = chosen.is_some_and(|(c, at)| {
+                    c == *k && now.duration_since(at) < Duration::from_millis(350)
+                });
+                let key_style = if flash {
+                    t.style(Role::PassFlash)
+                } else if chosen.is_some_and(|(c, _)| c == *k) {
+                    t.style(Role::Pass).bold()
                 } else {
-                    t.style(Role::Muted)
-                },
-            );
-            keys.add("    ", Style::PLAIN);
+                    t.style(Role::Accent).bold()
+                };
+                let mark = if picked { t.glyphs.select } else { " " };
+                Line::styled(mark, t.style(Role::Accent))
+                    .push(" ", Style::PLAIN)
+                    .push(k.to_string(), key_style)
+                    .push("  ", Style::PLAIN)
+                    .push(
+                        label.clone(),
+                        if picked {
+                            t.style(Role::Text).bold()
+                        } else {
+                            t.style(Role::Text)
+                        },
+                    )
+            })
+            .collect();
+        let build = |keep: usize| {
+            let mut body: Vec<Line> = text[..keep].to_vec();
+            if keep > 0 {
+                body.push(Line::new());
+            }
+            body.extend(rows.iter().cloned());
+            frame::boxed(t, w, border, Some(title.clone()), &body)
+        };
+        let n = text.len();
+        LivePart {
+            rank: 0,
+            lines: build(n),
+            cursor: None,
+            shrink: (0..n).rev().map(build).collect(),
         }
-        out.push(keys.truncate(w, g.ellipsis));
-        out
     }
 
     fn render_picker(&self, p: &Picker, w: usize) -> Vec<Line> {
@@ -2363,9 +2644,13 @@ mod tests {
         );
         let (live, cursor) = a.render_live(now);
         let t = texts(&live);
+        let top = t
+            .iter()
+            .position(|l| l.starts_with("╭─ Run chain c1? ─"))
+            .unwrap_or_else(|| panic!("{t:#?}"));
         assert!(
-            t.iter()
-                .any(|l| l.contains("Run c1?") && l.contains("1 step is irreversible (s2)")),
+            t[top + 1].starts_with("│ 1 step change files, checkpointed first")
+                && t[top + 1].contains("1 step is irreversible (s2)"),
             "{t:#?}"
         );
         assert!(
@@ -2705,7 +2990,7 @@ mod tests {
         let theme = Theme::builtin("ember", ColorDepth::TrueColor, &Glyphs::UNICODE);
         let mut a = App::new(theme, AppOptions::default(), 100, 30);
         a.set_session_info(info());
-        a.mode = PermissionMode::Autonomous;
+        a.mode_cell.set(PermissionMode::Autonomous);
         let (live, _) = a.render_live(Instant::now());
         let t = texts(&live);
         assert!(
@@ -2725,7 +3010,7 @@ mod tests {
         assert_eq!(bang.style, surprise.bold());
 
         // Out of bypass the frame is faint and untitled.
-        a.mode = PermissionMode::AskMutating;
+        a.mode_cell.set(PermissionMode::AskMutating);
         let (live, _) = a.render_live(Instant::now());
         assert_eq!(live[0].spans[0].style, a.theme.style(Role::Faint));
         assert!(!live[0].plain_text().contains("bypass"));
@@ -2820,7 +3105,7 @@ mod tests {
         for width in [40, 68, 100, 160] {
             for mode in [PermissionMode::AskIrreversible, PermissionMode::Autonomous] {
                 let mut a = sized(width, 40);
-                a.mode = mode;
+                a.mode_cell.set(mode);
                 a.set_session_info(crate::SessionInfo {
                     cwd: "/srv/a/very/long/path/to/some/deeply/nested/project/tokenly".into(),
                     branch: Some("feature/a-rather-long-branch-name-for-testing".into()),
@@ -2875,6 +3160,14 @@ mod tests {
                 check(&a, "ledger");
                 a.on_key(ctrl('c'), false, Instant::now());
                 check(&a, "hint");
+                a.hint = None;
+                a.mode_cell.set(PermissionMode::AskMutating);
+                let _rx = ask_c2(&mut a, &"a long reason ".repeat(12));
+                check(&a, "approval");
+                a.on_key(back_tab(), false, Instant::now());
+                check(&a, "mode hint");
+                a.on_key(back_tab(), false, Instant::now());
+                check(&a, "bypass confirm");
             }
         }
     }
@@ -2945,5 +3238,373 @@ mod tests {
         assert_eq!(fmt_tokens(950), "950");
         assert_eq!(fmt_tokens(41_234), "41.2k");
         assert_eq!(fmt_tokens(1_300_000), "1.3M");
+    }
+
+    // ------------------------------------------------------------------
+    // Permission modes
+
+    use PermissionMode::{AskIrreversible as Auto, AskMutating as Ask, Autonomous as Bypass};
+
+    fn back_tab() -> KeyEvent {
+        KeyEvent {
+            code: KeyCode::BackTab,
+            modifiers: KeyModifiers::SHIFT,
+            kind: KeyEventKind::Press,
+            state: crossterm::event::KeyEventState::NONE,
+        }
+    }
+
+    fn live_at(a: &App, now: Instant) -> Vec<String> {
+        texts(&a.render_live(now).0)
+    }
+
+    fn approval_chain() -> Chain {
+        serde_json::from_str(
+            r#"{"steps":[{"id":"s1","do":"edit","path":"a.py","find":"x","replace":"y","expect":{"applied":1}},
+                         {"id":"s2","do":"shell","cmd":"pytest -q","expect":{"exit":0}}]}"#,
+        )
+        .unwrap()
+    }
+
+    /// Ask for approval of `c2` (an edit and a test run).
+    fn ask_c2(a: &mut App, reason: &str) -> oneshot::Receiver<bool> {
+        let chain = approval_chain();
+        a.on_event(
+            Event::ChainParsed {
+                chain_id: "c2".into(),
+                chain: chain.clone(),
+            },
+            Instant::now(),
+        );
+        let (tx, rx) = oneshot::channel();
+        a.request_approval(
+            "c2",
+            &chain,
+            reason,
+            &[SideEffect::Reversible, SideEffect::ReadOnly],
+            tx,
+            None,
+        );
+        rx
+    }
+
+    #[test]
+    fn shift_tab_cycles_modes() {
+        let mut a = sized(100, 30);
+        let now = Instant::now();
+        assert_eq!(a.mode(), Auto);
+
+        // auto -> bypass asks first.
+        a.on_key(back_tab(), false, now);
+        assert_eq!(a.mode(), Auto);
+        let t = live_at(&a, now);
+        let top = t
+            .iter()
+            .position(|l| l.starts_with("╭─ ! Switch to bypass? ─"))
+            .unwrap_or_else(|| panic!("{t:#?}"));
+        assert!(t[top + 1].starts_with("│ Prometheus will run every chain without asking"), "{t:#?}");
+        assert!(t.iter().any(|l| l.starts_with("│ › n  Stay in auto")), "{t:#?}");
+        assert!(t.iter().any(|l| l.starts_with("│   y  Bypass until this session ends")), "{t:#?}");
+        let last = t.last().unwrap();
+        assert!(last.starts_with("  press y / n, or ↑ ↓ and enter"), "{last}");
+        assert!(last.ends_with("esc stays in auto"), "{last}");
+        // The body is wrapped to the frame, never cut.
+        let body = t.join("\n");
+        assert!(body.contains("Meant for a sandbox or a throwaway branch."), "{body}");
+        assert!(!body.contains('…'), "{body}");
+
+        a.on_key(key(KeyCode::Char('n')), false, now);
+        assert_eq!(a.mode(), Auto);
+        assert!(!live_at(&a, now).iter().any(|l| l.contains("Switch to bypass")));
+
+        // ask -> auto switches at once and explains the mode in status row 2.
+        a.mode_cell.set(Ask);
+        a.on_key(back_tab(), false, now);
+        assert_eq!(a.mode(), Auto);
+        let t = live_at(&a, now);
+        let last = t.last().unwrap();
+        assert!(
+            last.starts_with(&format!("  auto  {}", Auto.description())),
+            "{last}"
+        );
+        assert!(last.ends_with("shift+tab next"), "{last}");
+        assert!(t[t.len() - 2].contains("mode auto (shift+tab)"), "{t:#?}");
+        // A few seconds later the row returns to the keys.
+        a.tick(now + Duration::from_secs(4));
+        let t = live_at(&a, now + Duration::from_secs(4));
+        assert!(t.last().unwrap().contains("enter send"), "{t:#?}");
+    }
+
+    #[test]
+    fn bypass_confirm_once_per_session() {
+        let theme = Theme::builtin("ember", ColorDepth::TrueColor, &Glyphs::UNICODE);
+        let mut a = App::new(theme, AppOptions::default(), 100, 30);
+        let now = Instant::now();
+        a.on_key(back_tab(), false, now);
+        let (live, _) = a.render_live(now);
+        let top = live
+            .iter()
+            .find(|l| l.plain_text().contains("Switch to bypass?"))
+            .unwrap();
+        assert_eq!(top.spans[0].style, a.theme.style(Role::Surprise));
+        a.on_key(key(KeyCode::Char('y')), false, now);
+        assert_eq!(a.mode(), Bypass);
+        assert!(!live_at(&a, now).iter().any(|l| l.contains("Switch to bypass")));
+
+        a.on_key(back_tab(), false, now);
+        assert_eq!(a.mode(), Ask);
+        a.on_key(back_tab(), false, now);
+        a.on_key(back_tab(), false, now);
+        assert_eq!(a.mode(), Bypass);
+        assert!(!live_at(&a, now).iter().any(|l| l.contains("Switch to bypass")));
+    }
+
+    #[test]
+    fn bypass_needs_no_confirm_when_the_session_starts_in_it() {
+        let mut a = sized(100, 30);
+        a.set_mode_cell(ModeCell::new(Bypass));
+        let now = Instant::now();
+        a.on_key(back_tab(), false, now);
+        a.on_key(back_tab(), false, now);
+        a.on_key(back_tab(), false, now);
+        assert_eq!(a.mode(), Bypass);
+    }
+
+    #[test]
+    fn esc_in_bypass_confirm_stays() {
+        let mut a = sized(100, 30);
+        let now = Instant::now();
+        a.on_key(back_tab(), false, now);
+        a.on_key(key(KeyCode::Esc), false, now);
+        assert_eq!(a.mode(), Auto);
+        assert!(!live_at(&a, now).iter().any(|l| l.contains("Switch to bypass")));
+
+        // Arrows and Enter work too: n is preselected, Enter on it stays.
+        a.on_key(back_tab(), false, now);
+        a.on_key(key(KeyCode::Enter), false, now);
+        assert_eq!(a.mode(), Auto);
+        a.on_key(back_tab(), false, now);
+        a.on_key(key(KeyCode::Down), false, now);
+        let t = live_at(&a, now);
+        assert!(t.iter().any(|l| l.starts_with("│ › y  Bypass")), "{t:#?}");
+        a.on_key(key(KeyCode::Enter), false, now);
+        assert_eq!(a.mode(), Bypass);
+    }
+
+    #[test]
+    fn mode_command_sets_mode() {
+        let mut a = sized(100, 30);
+        let (tx, mut rx) = oneshot::channel();
+        a.request_input(tx);
+        let now = Instant::now();
+
+        type_str(&mut a, "/mode ask");
+        a.on_key(key(KeyCode::Enter), false, now);
+        assert_eq!(a.mode(), Ask);
+        assert!(a.editor.is_empty());
+        assert!(rx.try_recv().is_err(), "/mode stays inside the UI");
+
+        type_str(&mut a, "/mode plan");
+        a.on_key(key(KeyCode::Enter), false, now);
+        assert_eq!(a.mode(), Ask);
+        let t = live_at(&a, now);
+        assert!(
+            t.last()
+                .unwrap()
+                .contains("Unknown mode plan: use ask, auto or bypass"),
+            "{t:#?}"
+        );
+        a.editor.clear();
+
+        type_str(&mut a, "/mode");
+        a.on_key(key(KeyCode::Enter), false, now);
+        let t = live_at(&a, now);
+        for m in [Ask, Auto, Bypass] {
+            assert!(
+                t.iter()
+                    .any(|l| l.contains(m.ui_name()) && l.contains(m.description())),
+                "{m:?}: {t:#?}"
+            );
+        }
+        assert!(t.iter().any(|l| l.contains("› ask")), "current mode preselected: {t:#?}");
+        a.on_key(key(KeyCode::Down), false, now);
+        a.on_key(key(KeyCode::Enter), false, now);
+        assert_eq!(a.mode(), Auto);
+        assert!(rx.try_recv().is_err());
+
+        // `/mode bypass` asks first, like shift+tab.
+        type_str(&mut a, "/mode bypass");
+        a.on_key(key(KeyCode::Enter), false, now);
+        assert_eq!(a.mode(), Auto);
+        assert!(live_at(&a, now).iter().any(|l| l.contains("Switch to bypass?")));
+    }
+
+    #[test]
+    fn approval_is_framed_with_choices() {
+        let mut a = sized(100, 30);
+        a.mode_cell.set(Ask);
+        let _rx = ask_c2(&mut a, "");
+        let now = Instant::now();
+        let t = live_at(&a, now);
+        let top = t
+            .iter()
+            .position(|l| l.starts_with("╭─ Run chain c2? ─"))
+            .unwrap_or_else(|| panic!("{t:#?}"));
+        assert!(t[top + 1].contains("1 step change files, checkpointed first"), "{t:#?}");
+        assert!(t[top + 2].trim_end_matches('│').trim() == "│", "{t:#?}");
+        assert!(t[top + 3].starts_with("│ › y  Run it"), "{t:#?}");
+        assert!(
+            t[top + 4].starts_with(
+                "│   a  Run it, and switch to auto: chains that can be undone stop asking"
+            ),
+            "{t:#?}"
+        );
+        assert!(t[top + 5].starts_with("│   n  Don't run it"), "{t:#?}");
+        assert!(t[top + 6].starts_with('╰'), "{t:#?}");
+        let last = t.last().unwrap();
+        assert!(last.starts_with("  press y / a / n, or ↑ ↓ and enter"), "{last}");
+        assert!(last.ends_with("esc declines"), "{last}");
+        assert!(t[t.len() - 2].contains("mode ask"), "{t:#?}");
+
+        let theme = Theme::builtin("ember", ColorDepth::TrueColor, &Glyphs::UNICODE);
+        let mut c = App::new(theme, AppOptions::default(), 100, 30);
+        let _rx = ask_c2(&mut c, "");
+        let (live, _) = c.render_live(now);
+        let top = live
+            .iter()
+            .find(|l| l.plain_text().contains("Run chain c2?"))
+            .unwrap();
+        assert_eq!(top.spans[0].style, c.theme.style(Role::Accent));
+    }
+
+    #[test]
+    fn approval_a_switches_to_auto() {
+        let mut a = sized(100, 30);
+        a.mode_cell.set(Ask);
+        let mut rx = ask_c2(&mut a, "");
+        a.on_key(key(KeyCode::Char('a')), false, Instant::now());
+        assert!(rx.try_recv().unwrap());
+        assert_eq!(a.mode_cell.get(), Auto);
+    }
+
+    #[test]
+    fn approval_in_auto_offers_y_n_only() {
+        let mut a = sized(100, 30);
+        let mut rx = ask_c2(&mut a, "");
+        let now = Instant::now();
+        let t = live_at(&a, now);
+        assert!(t.iter().any(|l| l.starts_with("│ › y  Run it")), "{t:#?}");
+        assert!(t.iter().any(|l| l.starts_with("│   n  Don't run it")), "{t:#?}");
+        assert!(!t.iter().any(|l| l.contains("switch to auto")), "{t:#?}");
+        let last = t.last().unwrap();
+        assert!(last.starts_with("  press y / n, or ↑ ↓ and enter"), "{last}");
+        assert!(last.ends_with("esc declines"), "{last}");
+        a.on_key(key(KeyCode::Char('a')), false, now);
+        assert!(rx.try_recv().is_err(), "a is not offered in auto");
+        a.on_key(key(KeyCode::Char('n')), false, now);
+        assert!(!rx.try_recv().unwrap());
+        assert_eq!(a.mode(), Auto);
+    }
+
+    #[test]
+    fn approval_arrows_and_enter() {
+        let mut a = sized(100, 30);
+        a.mode_cell.set(Ask);
+        let mut rx = ask_c2(&mut a, "");
+        let now = Instant::now();
+        a.on_key(key(KeyCode::Down), false, now);
+        let t = live_at(&a, now);
+        assert!(t.iter().any(|l| l.starts_with("│ › a  Run it, and switch")), "{t:#?}");
+        a.on_key(key(KeyCode::Enter), false, now);
+        assert!(rx.try_recv().unwrap());
+        assert_eq!(a.mode(), Auto);
+    }
+
+    #[test]
+    fn mode_change_during_pending_approval_does_not_resolve_it() {
+        let mut a = sized(100, 30);
+        a.mode_cell.set(Ask);
+        let mut rx = ask_c2(&mut a, "");
+        let now = Instant::now();
+        a.on_key(back_tab(), false, now);
+        assert_eq!(a.mode(), Auto);
+        assert!(rx.try_recv().is_err());
+        a.request_mode(Ask, now);
+        a.mode_cell.set(Bypass);
+        assert!(rx.try_recv().is_err());
+        // The prompt is not re-evaluated: it still offers what it offered.
+        let t = live_at(&a, now);
+        assert!(t.iter().any(|l| l.starts_with("╭─ Run chain c2?")), "{t:#?}");
+        assert!(t.iter().any(|l| l.contains("a  Run it, and switch to auto")), "{t:#?}");
+        a.on_key(key(KeyCode::Char('y')), false, now);
+        assert!(rx.try_recv().unwrap());
+    }
+
+    #[test]
+    fn approval_on_a_short_terminal_keeps_title_and_choices() {
+        let reason = "Step s2 runs the whole test suite, which takes a while and writes coverage files into the build folder.";
+        for h in [7, 8, 9, 10] {
+            let mut a = sized(80, h);
+            a.mode_cell.set(Ask);
+            let _rx = ask_c2(&mut a, reason);
+            let t = live_at(&a, Instant::now());
+            assert!(t.len() < h, "{h}: {t:#?}");
+            let top = t
+                .iter()
+                .position(|l| l.starts_with("╭─ Run chain c2?"))
+                .unwrap_or_else(|| panic!("{h}: {t:#?}"));
+            assert!(t[top + 1..].iter().any(|l| l.starts_with("│ › y  Run it")), "{h}: {t:#?}");
+            assert!(t.iter().any(|l| l.starts_with("│   a  Run it")), "{h}: {t:#?}");
+            assert!(t.iter().any(|l| l.starts_with("│   n  Don't run it")), "{h}: {t:#?}");
+            assert!(t.iter().any(|l| l.starts_with('╰')), "{h}: {t:#?}");
+            assert!(t.iter().any(|l| l.contains("mode ask")), "{h}: {t:#?}");
+        }
+        // With a little more room the first summary row comes back.
+        let mut a = sized(80, 9);
+        a.mode_cell.set(Ask);
+        let _rx = ask_c2(&mut a, reason);
+        let t = live_at(&a, Instant::now());
+        assert!(t.iter().any(|l| l.contains("checkpointed first")), "{t:#?}");
+
+        // The bypass confirm shrinks the same way.
+        let mut a = sized(80, 8);
+        a.on_key(back_tab(), false, Instant::now());
+        let t = live_at(&a, Instant::now());
+        assert!(t.len() < 8, "{t:#?}");
+        assert!(t.iter().any(|l| l.starts_with("╭─ ! Switch to bypass?")), "{t:#?}");
+        assert!(t.iter().any(|l| l.starts_with("│ › n  Stay in auto")), "{t:#?}");
+        assert!(t.iter().any(|l| l.starts_with("│   y  Bypass")), "{t:#?}");
+    }
+
+    #[test]
+    fn question_mark_in_a_paste_is_text() {
+        let mut a = sized(100, 30);
+        a.on_key(key(KeyCode::Char('?')), true, Instant::now());
+        assert_eq!(a.editor.text(), "?");
+        assert!(a.take_commits().is_empty());
+    }
+
+    #[test]
+    fn new_context_window_resets_ctx() {
+        let mut a = sized(100, 30);
+        a.on_event(
+            Event::TurnFinished {
+                turn: 1,
+                usage: prometheus_protocol::Usage {
+                    input_tokens: 28_000,
+                    ..Default::default()
+                },
+                latency_ms: 10,
+            },
+            Instant::now(),
+        );
+        assert_eq!(a.ctx_pct(), Some(14));
+        a.set_session_info(info());
+        assert_eq!(a.ctx_pct(), Some(14), "same window keeps the reading");
+        a.set_session_info(crate::SessionInfo {
+            context_window: Some(1_000_000),
+            ..info()
+        });
+        assert_eq!(a.ctx_pct(), None, "a new model's window starts fresh");
     }
 }

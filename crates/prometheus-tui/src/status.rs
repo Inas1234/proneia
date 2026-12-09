@@ -309,6 +309,39 @@ pub fn status_folded(
     compose(t, w, left, Some(right))
 }
 
+/// The keys of a framed choice, in place of status row 2:
+/// `press y / a / n, or ↑ ↓ and enter` with `esc declines` flush right.
+/// The right side gives way first.
+pub fn choice_hint(t: &Theme, w: usize, keys: &[char], esc: &str) -> Line {
+    let g = t.glyphs;
+    let mut left = muted(t, "press ");
+    for (i, k) in keys.iter().enumerate() {
+        if i > 0 {
+            left.add(" / ", t.style(Role::Muted));
+        }
+        left.add(k.to_string(), t.style(Role::Text));
+    }
+    left.add(
+        format!(", or {} {} and enter", g.up, g.down),
+        t.style(Role::Muted),
+    );
+    let right = Seg::new(2, "", muted(t, esc));
+    compose(t, w, vec![Seg::new(1, "", left)], Some(right))
+}
+
+/// After a mode switch, in place of status row 2:
+/// `auto  Runs what it can undo. …` with `shift+tab next` flush right.
+pub fn mode_hint(t: &Theme, w: usize, mode: PermissionMode) -> Line {
+    let mut left = if mode == PermissionMode::Autonomous {
+        Line::styled("! bypass", t.style(Role::Surprise).bold())
+    } else {
+        Line::styled(mode.ui_name(), t.style(Role::Text).bold())
+    };
+    left.add(format!("  {}", mode.description()), t.style(Role::Text));
+    let right = Seg::new(2, "", muted(t, "shift+tab").push(" next", t.style(Role::Text)));
+    compose(t, w, vec![Seg::new(1, "", left)], Some(right))
+}
+
 /// A message (a hint or an error) in place of status row 2.
 pub fn message_row(t: &Theme, w: usize, msg: &str, role: Role) -> Line {
     indent(LEAD).push(

@@ -47,7 +47,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use crossterm::event::{self as cevent, Event as TermEvent, KeyEvent, KeyEventKind};
 use crossterm::terminal;
-use prometheus_protocol::config::{SafetyConfig, UiConfig};
+use prometheus_protocol::config::{ModeCell, SafetyConfig, UiConfig};
 use prometheus_protocol::event::NoticeLevel;
 use prometheus_protocol::{
     Action, Approver, Cancel, Chain, Classifier, Event, EventSink, SideEffect,
@@ -117,6 +117,10 @@ pub struct TuiOptions {
     pub version: Option<String>,
     /// Force the plain, line-based mode even on a terminal.
     pub plain: bool,
+    /// The session's permission mode, shared with the executor. The UI
+    /// shows it and writes it (shift+tab, `/mode`, answering `a`). Without
+    /// one the UI keeps its own, starting in auto.
+    pub mode: Option<ModeCell>,
 }
 
 impl TuiOptions {
@@ -185,7 +189,6 @@ pub(crate) enum Msg {
 struct Inner {
     tx: Sender<Msg>,
     quit: Arc<AtomicBool>,
-    approve_all: Arc<AtomicBool>,
     classifier: Option<Arc<dyn Classifier>>,
     safety: SafetyConfig,
     render: Mutex<Option<JoinHandle<()>>>,
@@ -222,7 +225,6 @@ impl Tui {
         }
         let (tx, rx) = mpsc::channel();
         let quit = Arc::new(AtomicBool::new(false));
-        let approve_all = Arc::new(AtomicBool::new(false));
         let stop_input = Arc::new(AtomicBool::new(false));
 
         let (width, height) = if interactive {
@@ -254,6 +256,9 @@ impl Tui {
         app.set_cancel(opts.cancel.clone());
         app.set_history(history);
         app.set_extensions(opts.extension_commands.clone());
+        if let Some(cell) = opts.mode.clone() {
+            app.set_mode_cell(cell);
+        }
 
         let color = theme.depth != ColorDepth::None || theme.name == "mono";
         let screen = Screen::new(
@@ -278,17 +283,15 @@ impl Tui {
         }
 
         let quit2 = quit.clone();
-        let all2 = approve_all.clone();
         let history_file = opts.history_file.clone();
         let handle = std::thread::Builder::new()
             .name("pm-tui-render".into())
-            .spawn(move || render_loop(app, screen, rx, quit2, all2, history_file))?;
+            .spawn(move || render_loop(app, screen, rx, quit2, history_file))?;
 
         Ok(Tui {
             inner: Arc::new(Inner {
                 tx,
                 quit,
-                approve_all,
                 classifier: opts.classifier,
                 safety: opts.safety.unwrap_or_default(),
                 render: Mutex::new(Some(handle)),
@@ -390,11 +393,6 @@ impl Tui {
         self.send(Msg::SetCommands(cmds));
     }
 
-    /// Stop asking for approval (same as answering "always").
-    pub fn set_approve_all(&self, on: bool) {
-        self.inner.approve_all.store(on, Ordering::SeqCst);
-    }
-
     pub(crate) fn approve_with(
         &self,
         chain_id: &str,
@@ -479,9 +477,6 @@ impl EventSink for Tui {
 #[async_trait]
 impl Approver for Tui {
     async fn approve(&self, chain_id: &str, chain: &Chain, reason: &str) -> bool {
-        if self.inner.approve_all.load(Ordering::SeqCst) {
-            return true;
-        }
         let rx = self.approve_with(chain_id, chain, reason, None);
         rx.await.unwrap_or(false)
     }
@@ -543,7 +538,6 @@ fn render_loop(
     mut screen: Screen,
     rx: Receiver<Msg>,
     quit: Arc<AtomicBool>,
-    approve_all: Arc<AtomicBool>,
     history_file: Option<PathBuf>,
 ) {
     let min_frame = Duration::from_millis(16);
@@ -587,10 +581,7 @@ fn render_loop(
                     effects,
                     tx,
                     auto,
-                } => {
-                    app.approve_all = approve_all.load(Ordering::SeqCst);
-                    app.request_approval(&chain_id, &chain, &reason, &effects, tx, auto);
-                }
+                } => app.request_approval(&chain_id, &chain, &reason, &effects, tx, auto),
                 Msg::Pick { title, items, tx } => app.open_picker(&title, items, tx),
                 Msg::Prompt { label, mask, tx } => app.open_prompt(&label, mask, tx),
                 Msg::Markdown(s) => app.commit_markdown(&s),
@@ -607,9 +598,6 @@ fn render_loop(
                 Msg::DemoSubmit => app.demo_submit(),
                 Msg::Shutdown(ack) => shutdown_ack = Some(ack),
             }
-        }
-        if app.approve_all {
-            approve_all.store(true, Ordering::SeqCst);
         }
         if app.quit {
             quit.store(true, Ordering::SeqCst);

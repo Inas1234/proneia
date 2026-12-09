@@ -576,7 +576,7 @@ async fn script(p: &mut Player<'_>) -> Play {
             "c3",
             &c3,
             "",
-            Some((Duration::from_millis((1800.0 / p.speed) as u64), 'a')),
+            Some((Duration::from_millis((1800.0 / p.speed) as u64), 'y')),
         )
         .await
         .unwrap_or(false);

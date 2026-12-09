@@ -1,7 +1,7 @@
 //! Slash commands: parsing and completion.
 
-/// A command typed at the prompt. The CLI acts on these; `/help` is handled
-/// by the UI itself.
+/// A command typed at the prompt. The CLI acts on these; `/help` and
+/// `/mode` are handled by the UI itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UiCommand {
     /// `/model` lists models; `/model <provider:model>` switches.
@@ -16,6 +16,9 @@ pub enum UiCommand {
     /// `/think` opens the thinking picker; `/think <off|low|medium|high|auto>`
     /// sets the effort, and `/think show|hide` toggles the reasoning display.
     Think(Option<String>),
+    /// `/mode` opens the mode picker; `/mode <ask|auto|bypass>` switches.
+    /// Handled by the UI itself, never returned to the CLI.
+    Mode(Option<String>),
     Help,
     Quit,
     /// A command registered by an extension or plugin.
@@ -56,6 +59,7 @@ pub fn builtins() -> Vec<CommandSpec> {
         ),
         CommandSpec::new("login", "[provider]", "Choose a provider and sign in"),
         CommandSpec::new("think", "[level]", "Set thinking effort and display"),
+        CommandSpec::new("mode", "[ask|auto|bypass]", "Choose when Prometheus asks before acting"),
         CommandSpec::new("help", "", "List commands and keys"),
         CommandSpec::new("quit", "", "Leave Prometheus"),
     ]
@@ -92,6 +96,7 @@ pub fn parse(line: &str, extensions: &[CommandSpec]) -> Result<UiCommand, String
         "stats" => no_args(UiCommand::Stats),
         "login" => Ok(UiCommand::Login(if args.is_empty() { None } else { Some(args.to_owned()) })),
         "think" | "thinking" => Ok(UiCommand::Think(if args.is_empty() { None } else { Some(args.to_owned()) })),
+        "mode" => Ok(UiCommand::Mode(if args.is_empty() { None } else { Some(args.to_owned()) })),
         "help" | "?" => Ok(UiCommand::Help),
         "quit" | "exit" | "q" => no_args(UiCommand::Quit),
         "" => Err("Type a command name after /. /help lists them.".into()),
@@ -109,7 +114,8 @@ pub fn parse(line: &str, extensions: &[CommandSpec]) -> Result<UiCommand, String
 }
 
 /// Commands whose name starts with what was typed after `/`, while the
-/// user is still typing the name (no space yet).
+/// user is still typing the name (no space yet). A name typed in full
+/// comes first, so `/mode` and Enter runs `/mode`, not `/model`.
 pub fn complete<'a>(input: &str, all: &'a [CommandSpec]) -> Vec<&'a CommandSpec> {
     let Some(body) = input.strip_prefix('/') else {
         return vec![];
@@ -117,7 +123,9 @@ pub fn complete<'a>(input: &str, all: &'a [CommandSpec]) -> Vec<&'a CommandSpec>
     if body.contains(char::is_whitespace) || input.contains('\n') {
         return vec![];
     }
-    all.iter().filter(|c| c.name.starts_with(body)).collect()
+    let mut hits: Vec<&CommandSpec> = all.iter().filter(|c| c.name.starts_with(body)).collect();
+    hits.sort_by_key(|c| c.name != body);
+    hits
 }
 
 #[cfg(test)]
@@ -141,6 +149,18 @@ mod tests {
             })
         );
         assert_eq!(parse("/q", &ext), Ok(UiCommand::Quit));
+        assert_eq!(parse("/mode", &ext), Ok(UiCommand::Mode(None)));
+        assert_eq!(parse("/mode auto", &ext), Ok(UiCommand::Mode(Some("auto".into()))));
+    }
+
+    #[test]
+    fn mode_is_a_builtin() {
+        let all = builtins();
+        let mode = all.iter().find(|c| c.name == "mode").expect("mode");
+        assert_eq!(
+            mode,
+            &CommandSpec::new("mode", "[ask|auto|bypass]", "Choose when Prometheus asks before acting")
+        );
     }
 
     #[test]
@@ -171,5 +191,10 @@ mod tests {
         assert_eq!(complete("/", &all).len(), all.len());
         assert!(complete("/cap 3", &all).is_empty());
         assert!(complete("hello", &all).is_empty());
+        let names = |input: &str| -> Vec<String> {
+            complete(input, &all).iter().map(|c| c.name.clone()).collect()
+        };
+        assert_eq!(names("/mode"), vec!["mode", "model"]);
+        assert_eq!(names("/mo"), vec!["model", "mode"]);
     }
 }
