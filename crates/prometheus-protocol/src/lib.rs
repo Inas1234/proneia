@@ -19,7 +19,7 @@ pub mod validate;
 
 pub use chain::{Action, Chain, LineRange, Step, StepKind};
 pub use checkpoint::{CheckpointBackend, CheckpointId, RestoreSummary};
-pub use config::Config;
+pub use config::{Config, ModeCell};
 pub use event::{Event, EventSink, SessionStats};
 pub use expect::{Expect, FileExists, Observation, PredicateResult, StrOrList, TestsExpect};
 pub use extension::{Extension, HookDecision, PredicateSpec, ToolOutput, ToolSpec};

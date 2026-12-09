@@ -133,5 +133,9 @@ pub trait ModelAdapter: Send + Sync {
     fn tier(&self) -> Tier;
     fn supports_prompt_cache(&self) -> bool;
     fn context_window(&self) -> u32;
+    /// The concrete model id the provider resolved an alias to, if known.
+    fn resolved_model(&self) -> Option<String> {
+        None
+    }
     async fn complete(&self, req: ModelRequest<'_>, sink: &dyn StreamSink) -> Result<ModelResponse, ModelError>;
 }

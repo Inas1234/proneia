@@ -3,6 +3,8 @@
 //! default so an empty file is valid.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -161,11 +163,86 @@ impl Default for ContextConfig {
 #[serde(rename_all = "kebab-case")]
 pub enum PermissionMode {
     /// Ask before every chain that mutates anything.
+    #[serde(alias = "ask")]
     AskMutating,
     /// Ask only for irreversible steps (default).
+    #[serde(alias = "auto")]
     AskIrreversible,
     /// Never ask (use inside a sandbox).
+    #[serde(alias = "bypass")]
     Autonomous,
+}
+
+impl PermissionMode {
+    /// Short name shown in the UI: `ask`, `auto` or `bypass`.
+    pub fn ui_name(self) -> &'static str {
+        match self {
+            PermissionMode::AskMutating => "ask",
+            PermissionMode::AskIrreversible => "auto",
+            PermissionMode::Autonomous => "bypass",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            PermissionMode::AskMutating => "ask before every chain that mutates anything",
+            PermissionMode::AskIrreversible => "ask only for irreversible steps",
+            PermissionMode::Autonomous => "never ask (use inside a sandbox)",
+        }
+    }
+
+    /// Cycle order: ask, auto, bypass, back to ask.
+    pub fn next(self) -> PermissionMode {
+        match self {
+            PermissionMode::AskMutating => PermissionMode::AskIrreversible,
+            PermissionMode::AskIrreversible => PermissionMode::Autonomous,
+            PermissionMode::Autonomous => PermissionMode::AskMutating,
+        }
+    }
+
+    /// Accepts UI names and the kebab-case config names.
+    pub fn from_ui_name(s: &str) -> Option<PermissionMode> {
+        match s {
+            "ask" | "ask-mutating" => Some(PermissionMode::AskMutating),
+            "auto" | "ask-irreversible" => Some(PermissionMode::AskIrreversible),
+            "bypass" | "autonomous" => Some(PermissionMode::Autonomous),
+            _ => None,
+        }
+    }
+
+    fn to_u8(self) -> u8 {
+        match self {
+            PermissionMode::AskMutating => 0,
+            PermissionMode::AskIrreversible => 1,
+            PermissionMode::Autonomous => 2,
+        }
+    }
+
+    fn from_u8(v: u8) -> PermissionMode {
+        match v {
+            0 => PermissionMode::AskMutating,
+            2 => PermissionMode::Autonomous,
+            _ => PermissionMode::AskIrreversible,
+        }
+    }
+}
+
+/// A shared, live-switchable permission mode.
+#[derive(Clone, Debug)]
+pub struct ModeCell(Arc<AtomicU8>);
+
+impl ModeCell {
+    pub fn new(m: PermissionMode) -> Self {
+        Self(Arc::new(AtomicU8::new(m.to_u8())))
+    }
+
+    pub fn get(&self) -> PermissionMode {
+        PermissionMode::from_u8(self.0.load(Ordering::Relaxed))
+    }
+
+    pub fn set(&self, m: PermissionMode) {
+        self.0.store(m.to_u8(), Ordering::Relaxed);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -246,6 +323,43 @@ mod tests {
     fn empty_config_is_valid() {
         let c: Config = toml_like_empty();
         assert_eq!(c, Config::default());
+    }
+
+    #[test]
+    fn mode_names_round_trip() {
+        for m in [PermissionMode::AskMutating, PermissionMode::AskIrreversible, PermissionMode::Autonomous] {
+            assert_eq!(PermissionMode::from_ui_name(m.ui_name()), Some(m));
+        }
+        assert_eq!(PermissionMode::from_ui_name("ask-irreversible"), Some(PermissionMode::AskIrreversible));
+        assert_eq!(PermissionMode::from_ui_name("plan"), None);
+    }
+
+    #[test]
+    fn mode_cycle() {
+        let m = PermissionMode::AskMutating;
+        assert_eq!(m.next(), PermissionMode::AskIrreversible);
+        assert_eq!(m.next().next(), PermissionMode::Autonomous);
+        assert_eq!(m.next().next().next(), PermissionMode::AskMutating);
+    }
+
+    #[test]
+    fn mode_cell_is_shared() {
+        let a = ModeCell::new(PermissionMode::AskIrreversible);
+        let b = a.clone();
+        b.set(PermissionMode::Autonomous);
+        assert_eq!(a.get(), PermissionMode::Autonomous);
+    }
+
+    #[test]
+    fn toml_accepts_mode_aliases() {
+        let c: Config = toml::from_str("[safety]
+mode = \"bypass\"
+").unwrap();
+        assert_eq!(c.safety.mode, PermissionMode::Autonomous);
+        let c: Config = toml::from_str("[safety]
+mode = \"ask-mutating\"
+").unwrap();
+        assert_eq!(c.safety.mode, PermissionMode::AskMutating);
     }
 
     fn toml_like_empty() -> Config {

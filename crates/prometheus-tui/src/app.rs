@@ -479,6 +479,7 @@ impl App {
                 }
                 self.last_echo = None;
             }
+            Event::EditLocated { .. } | Event::PermissionModeChanged { .. } => {}
             Event::TurnStarted { turn } => {
                 self.flush_stream();
                 self.stream = Stream::default();

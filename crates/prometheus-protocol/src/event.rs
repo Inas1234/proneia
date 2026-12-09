@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::chain::{Chain, Step};
 use crate::checkpoint::CheckpointId;
+use crate::config::PermissionMode;
 use crate::model::Usage;
 use crate::report::{ChainReport, StepReport};
 
@@ -14,6 +15,10 @@ pub enum Event {
     SessionStarted { session_id: String, model: String, cwd: String, max_chain_len: u32 },
     /// The user submitted a task or follow-up message.
     UserMessage { text: String },
+    /// An edit step's `find` text was located; `line` is 1-based.
+    EditLocated { chain_id: String, step_id: String, line: u32 },
+    /// The permission mode was switched at runtime.
+    PermissionModeChanged { mode: PermissionMode },
     /// A model call begins. `turn` counts model calls in the session.
     TurnStarted { turn: u32 },
     /// Streaming text from the model (raw chain JSON for text-tier models).
