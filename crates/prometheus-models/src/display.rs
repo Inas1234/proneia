@@ -33,8 +33,8 @@ pub fn display_name(id: &str) -> String {
 pub fn route_label(spec: &str) -> (String, &'static str) {
     let provider = spec.split_once(':').map_or(spec, |(p, _)| p);
     let kind = match provider {
-        "claude-code" | "claude-oauth" => "subscription",
-        "anthropic" | "openai" | "openrouter" | "gemini" => "api key",
+        "claude-code" | "claude" | "subscription" | "claude-oauth" => "subscription",
+        "anthropic" | "openai" | "openrouter" | "gemini" | "google" => "api key",
         "ollama" | "llamacpp" | "lmstudio" | "vllm" | "sglang" => "local",
         _ => "api key",
     };
@@ -69,5 +69,8 @@ mod tests {
         assert_eq!(route_label("claude-code:opus"), ("claude-code".to_string(), "subscription"));
         assert_eq!(route_label("anthropic:claude-opus-5-5"), ("anthropic".to_string(), "api key"));
         assert_eq!(route_label("ollama:qwen3"), ("ollama".to_string(), "local"));
+        assert_eq!(route_label("claude:opus").1, "subscription");
+        assert_eq!(route_label("subscription:opus").1, "subscription");
+        assert_eq!(route_label("google:gemini-3").1, "api key");
     }
 }

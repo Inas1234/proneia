@@ -15,11 +15,12 @@ use prometheus_plugin::PluginHost;
 use prometheus_protocol::config::PermissionMode;
 use prometheus_protocol::event::NoticeLevel;
 use prometheus_protocol::{
-    Approver, AutoApprove, Cancel, Classifier, EventSink, Extension, ModelAdapter, SideEffect, Step,
+    Approver, AutoApprove, Cancel, Classifier, EventSink, Extension, ModeCell, ModelAdapter, SideEffect, Step,
 };
 use prometheus_tui::{CommandSpec, Theme, Tui, TuiOptions, UiCommand, UserInput};
 
 mod bench;
+mod session_info;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -194,7 +195,12 @@ struct Parts {
     meter: Arc<UsageMeter>,
 }
 
-fn build_parts(settings: &Settings, workspace: &Path, extensions: Vec<Arc<dyn Extension>>) -> Result<Parts> {
+fn build_parts(
+    settings: &Settings,
+    workspace: &Path,
+    extensions: Vec<Arc<dyn Extension>>,
+    mode: ModeCell,
+) -> Result<Parts> {
     let checkpoints = Arc::new(GitCheckpoints::new(workspace));
     let meter = Arc::new(UsageMeter::new());
     let taken = extensions.iter().any(|e| e.tools().iter().any(|t| t.name == prometheus_core::generate::TOOL));
@@ -211,7 +217,7 @@ fn build_parts(settings: &Settings, workspace: &Path, extensions: Vec<Arc<dyn Ex
         Arc::new(BuiltinChecker::new()),
         checkpoints.clone(),
         exec_extensions,
-    )?);
+    )?.with_mode(mode));
     Ok(Parts { executor, checkpoints, extensions, generate, meter })
 }
 
@@ -288,13 +294,15 @@ async fn session(cli: Cli, workspace: PathBuf) -> Result<()> {
     let config = settings.config.clone();
 
     let host = PluginHost::from_config(&config, &workspace).await;
-    let parts = build_parts(&settings, &workspace, host.extensions())?;
+    let mode = ModeCell::new(config.safety.mode);
+    let parts = build_parts(&settings, &workspace, host.extensions(), mode.clone())?;
 
     let cancel = Cancel::new();
     let mut opts = TuiOptions::from_config(&config.ui);
     opts.cancel = Some(cancel.clone());
     opts.classifier = Some(Arc::new(ExecClassifier(parts.executor.clone())) as Arc<dyn Classifier>);
     opts.safety = Some(config.safety.clone());
+    opts.mode = Some(mode.clone());
     opts.extension_commands = extension_commands(&parts.extensions);
     opts.history_file = prometheus_core::prometheus_home().map(|h| h.join("history"));
     opts.version = Some(env!("CARGO_PKG_VERSION").to_string());
@@ -1058,23 +1066,23 @@ mod tests {
     #[test]
     fn build_parts_registers_generate_unless_turned_off() {
         let ws = tempfile::tempdir().unwrap();
-        let parts = build_parts(&settings_for("anthropic:claude-sonnet-5-5"), ws.path(), Vec::new()).unwrap();
+        let parts = build_parts(&settings_for("anthropic:claude-sonnet-5-5"), ws.path(), Vec::new(), ModeCell::new(PermissionMode::AskMutating)).unwrap();
         assert!(parts.generate.is_some());
         let mut off = settings_for("anthropic:claude-sonnet-5-5");
         off.agent.generate = false;
-        let parts = build_parts(&off, ws.path(), Vec::new()).unwrap();
+        let parts = build_parts(&off, ws.path(), Vec::new(), ModeCell::new(PermissionMode::AskMutating)).unwrap();
         assert!(parts.generate.is_none());
         // Opt-in: the default settings leave it out.
         let mut default = Settings { config: prometheus_protocol::Config::default(), agent: Default::default() };
         default.config.model = "anthropic:claude-sonnet-5-5".into();
-        assert!(build_parts(&default, ws.path(), Vec::new()).unwrap().generate.is_none());
+        assert!(build_parts(&default, ws.path(), Vec::new(), ModeCell::new(PermissionMode::AskMutating)).unwrap().generate.is_none());
     }
 
     #[tokio::test]
     async fn the_generator_follows_the_selected_model() {
         let ws = tempfile::tempdir().unwrap();
         let s = settings_for("anthropic:claude-sonnet-5-5");
-        let parts = build_parts(&s, ws.path(), Vec::new()).unwrap();
+        let parts = build_parts(&s, ws.path(), Vec::new(), ModeCell::new(PermissionMode::AskMutating)).unwrap();
         let generate = parts.generate.clone().unwrap();
         assert!(generate.model().is_none(), "no model before an agent is made");
 
