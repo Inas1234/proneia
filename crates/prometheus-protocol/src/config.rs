@@ -185,9 +185,9 @@ impl PermissionMode {
 
     pub fn description(self) -> &'static str {
         match self {
-            PermissionMode::AskMutating => "ask before every chain that mutates anything",
-            PermissionMode::AskIrreversible => "ask only for irreversible steps",
-            PermissionMode::Autonomous => "never ask (use inside a sandbox)",
+            PermissionMode::AskMutating => "Asks before any chain that changes files or runs a command with effects.",
+            PermissionMode::AskIrreversible => "Runs what it can undo. Asks only before steps that cannot be rolled back.",
+            PermissionMode::Autonomous => "Never asks, even for steps that cannot be undone.",
         }
     }
 
@@ -332,6 +332,22 @@ mod tests {
         }
         assert_eq!(PermissionMode::from_ui_name("ask-irreversible"), Some(PermissionMode::AskIrreversible));
         assert_eq!(PermissionMode::from_ui_name("plan"), None);
+    }
+
+    #[test]
+    fn mode_descriptions_exact() {
+        assert_eq!(
+            PermissionMode::AskMutating.description(),
+            "Asks before any chain that changes files or runs a command with effects."
+        );
+        assert_eq!(
+            PermissionMode::AskIrreversible.description(),
+            "Runs what it can undo. Asks only before steps that cannot be rolled back."
+        );
+        assert_eq!(
+            PermissionMode::Autonomous.description(),
+            "Never asks, even for steps that cannot be undone."
+        );
     }
 
     #[test]
