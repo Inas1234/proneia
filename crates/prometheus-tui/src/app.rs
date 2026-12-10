@@ -39,6 +39,10 @@ const PLACEHOLDER: &str = "Describe a task, or type / for commands";
 const BUSY_PLACEHOLDER: &str = "Type to queue a follow-up";
 /// How long status row 2 explains a mode after a switch.
 const MODE_HINT: Duration = Duration::from_secs(3);
+/// After an approval or the bypass confirm opens, Enter and letter keys
+/// are ignored this long, so a key meant for the input box (Enter to queue
+/// a follow-up, say) does not answer a prompt the user has not read.
+const ANSWER_GRACE: Duration = Duration::from_millis(400);
 /// The modes in shift+tab order, as the `/mode` picker lists them.
 const MODES: [PermissionMode; 3] = [
     PermissionMode::AskMutating,
@@ -132,6 +136,8 @@ struct Approval {
     /// Demo mode: answer by itself at this time.
     auto: Option<(Instant, char)>,
     chosen: Option<(char, Instant)>,
+    /// When it opened; see [`ANSWER_GRACE`].
+    opened: Instant,
 }
 
 fn approval_label(key: char) -> &'static str {
@@ -148,6 +154,8 @@ struct BypassConfirm {
     /// The mode kept on `n` or Esc.
     from: PermissionMode,
     sel: usize,
+    /// When it opened; see [`ANSWER_GRACE`].
+    opened: Instant,
 }
 
 /// One row of a [`Picker`].
@@ -371,7 +379,11 @@ impl App {
     pub fn request_mode(&mut self, m: PermissionMode, now: Instant) {
         let from = self.mode();
         if m == PermissionMode::Autonomous && from != m && !self.bypass_confirmed {
-            self.confirm = Some(BypassConfirm { from, sel: 0 });
+            self.confirm = Some(BypassConfirm {
+                from,
+                sel: 0,
+                opened: now,
+            });
             // Plain mode has no live region to draw the confirm in.
             if self.opts.plain {
                 let msg = format!(
@@ -389,6 +401,20 @@ impl App {
         self.mode_cell.set(m);
         self.mode_hint = Some((m, now + MODE_HINT));
         self.hint = None;
+    }
+
+    /// `/mode` in plain mode: the modes as notices, the current one marked.
+    fn list_modes(&mut self) {
+        let current = self.mode();
+        self.notice(
+            NoticeLevel::Info,
+            "Permission modes; switch with /mode ask, /mode auto or /mode bypass:",
+        );
+        for m in MODES {
+            let mark = if m == current { " (current)" } else { "" };
+            let msg = format!("{}{mark}: {}", m.ui_name(), m.description());
+            self.notice(NoticeLevel::Info, &msg);
+        }
     }
 
     fn open_mode_picker(&mut self) {
@@ -412,10 +438,13 @@ impl App {
 
     fn confirm_key(&mut self, key: KeyCode, now: Instant) {
         let Some(c) = &mut self.confirm else { return };
+        let fresh = now.saturating_duration_since(c.opened) < ANSWER_GRACE;
         match key {
-            KeyCode::Char('y' | 'Y') => self.answer_confirm(true, now),
-            KeyCode::Char('n' | 'N') | KeyCode::Esc => self.answer_confirm(false, now),
+            KeyCode::Esc => self.answer_confirm(false, now),
             KeyCode::Up | KeyCode::Down | KeyCode::Char('k' | 'j') => c.sel = 1 - c.sel,
+            _ if fresh => {}
+            KeyCode::Char('y' | 'Y') => self.answer_confirm(true, now),
+            KeyCode::Char('n' | 'N') => self.answer_confirm(false, now),
             KeyCode::Enter => {
                 let yes = c.sel == 1;
                 self.answer_confirm(yes, now);
@@ -624,7 +653,9 @@ impl App {
             return;
         }
         self.header_shown = true;
-        let lines = if self.width < WELCOME_FRAMED {
+        // Plain and print mode get the compact header: their width is a
+        // guess, and a framed card is noise in a log.
+        let lines = if self.opts.plain || self.width < WELCOME_FRAMED {
             self.welcome_header()
         } else {
             self.welcome_card()
@@ -884,8 +915,14 @@ impl App {
                 self.welcome();
             }
             Event::UserMessage { text } => {
+                // Text the input box did not deliver is a task the CLI
+                // started itself (`prometheus "task"`, `-p`, `--resume`):
+                // it starts here, so its Done card counts from now and Esc
+                // can cancel it.
                 if self.last_echo.as_deref() != Some(text.as_str()) {
                     self.echo_user(&text);
+                    self.begin_task(now);
+                    self.busy_since.get_or_insert(now);
                 }
                 self.last_echo = None;
             }
@@ -1241,9 +1278,9 @@ impl App {
     }
 
     /// A task starts: its Done card counts from here.
-    fn begin_task(&mut self) {
+    fn begin_task(&mut self, now: Instant) {
         self.task_base = self.stats.clone();
-        self.task_started_at = Some(Instant::now());
+        self.task_started_at = Some(now);
         self.changed.clear();
         self.task_started = true;
     }
@@ -1479,9 +1516,10 @@ impl App {
 
     fn deliver_now(&mut self, input: UserInput, tx: oneshot::Sender<UserInput>) {
         if let UserInput::Text(t) = &input {
+            let now = Instant::now();
             self.echo_user(t);
-            self.busy_since = Some(Instant::now());
-            self.begin_task();
+            self.busy_since = Some(now);
+            self.begin_task(now);
         }
         if tx.send(input).is_err() {
             self.busy_since = None;
@@ -1571,6 +1609,7 @@ impl App {
             tx: Some(tx),
             auto: auto.map(|(d, c)| (now + d, c)),
             chosen: None,
+            opened: now,
         });
     }
 
@@ -1689,15 +1728,17 @@ impl App {
             return;
         }
         let n = a.choices.len();
+        let fresh = now.saturating_duration_since(a.opened) < ANSWER_GRACE;
         match key {
-            KeyCode::Char(c) => self.answer_approval(c, now),
             KeyCode::Up => a.sel = (a.sel + n - 1) % n,
             KeyCode::Down => a.sel = (a.sel + 1) % n,
+            KeyCode::Esc => self.answer_approval('n', now),
+            _ if fresh => {}
+            KeyCode::Char(c) => self.answer_approval(c, now),
             KeyCode::Enter => {
                 let k = a.choices[a.sel];
                 self.answer_approval(k, now);
             }
-            KeyCode::Esc => self.answer_approval('n', now),
             _ => {}
         }
     }
@@ -1769,9 +1810,10 @@ impl App {
     /// Demo: submit what was typed as if the user pressed Enter.
     pub fn demo_submit(&mut self) {
         let t = self.editor.submit();
+        let now = Instant::now();
         self.echo_user(&t);
-        self.busy_since = Some(Instant::now());
-        self.begin_task();
+        self.busy_since = Some(now);
+        self.begin_task(now);
     }
 
     pub fn on_key(&mut self, key: KeyEvent, burst: bool, now: Instant) {
@@ -1788,12 +1830,18 @@ impl App {
             self.prompt_key(key.code);
             return;
         }
+        // Keys in a burst are a paste (Windows consoles have no bracketed
+        // paste): they never answer a menu, confirm or approval.
         if self.picker.is_some() {
-            self.picker_key(key.code, now);
+            if !burst {
+                self.picker_key(key.code, now);
+            }
             return;
         }
         if self.confirm.is_some() {
-            self.confirm_key(key.code, now);
+            if !burst {
+                self.confirm_key(key.code, now);
+            }
             return;
         }
         // shift+tab cycles the mode, even while an approval waits: the
@@ -1803,7 +1851,9 @@ impl App {
             return;
         }
         if self.approval.is_some() {
-            self.approval_key(key.code, now);
+            if !burst {
+                self.approval_key(key.code, now);
+            }
             return;
         }
         let completions = self.completions();
@@ -1956,6 +2006,11 @@ impl App {
                     self.request_quit();
                 }
                 Ok(UiCommand::Mode(arg)) => match arg.as_deref() {
+                    // Plain mode has no live region to draw the picker in.
+                    None if self.opts.plain => {
+                        self.editor.submit();
+                        self.list_modes();
+                    }
                     None => {
                         self.editor.submit();
                         self.open_mode_picker();
@@ -1964,6 +2019,10 @@ impl App {
                         Some(m) => {
                             self.editor.submit();
                             self.request_mode(m, now);
+                            if self.opts.plain && self.mode() == m {
+                                let msg = format!("mode {}: {}", m.ui_name(), m.description());
+                                self.notice(NoticeLevel::Info, &msg);
+                            }
                         }
                         None => {
                             let msg = format!("Unknown mode {name}: use ask, auto or bypass");
@@ -2731,6 +2790,11 @@ mod tests {
         }
     }
 
+    /// A time at which a prompt opened just before is past its grace.
+    fn answer_at() -> Instant {
+        Instant::now() + ANSWER_GRACE
+    }
+
     fn type_str(a: &mut App, s: &str) {
         let now = Instant::now();
         for c in s.chars() {
@@ -3077,7 +3141,7 @@ mod tests {
                 .any(|l| l.contains("irreversible") && l.contains("s2 shell"))
         );
         assert!(cursor.is_none());
-        a.on_key(key(KeyCode::Char('y')), false, now);
+        a.on_key(key(KeyCode::Char('y')), false, answer_at());
         assert!(rx.try_recv().unwrap());
     }
 
@@ -3724,6 +3788,176 @@ mod tests {
     }
 
     #[test]
+    fn burst_keys_do_not_answer_approval_or_confirm() {
+        // A paste (keys in one burst) never answers an approval.
+        let mut a = sized(100, 30);
+        let mut rx = ask_c2(&mut a, "");
+        let later = Instant::now() + ANSWER_GRACE * 2;
+        for k in [KeyCode::Char('y'), KeyCode::Char('a'), KeyCode::Char('1'), KeyCode::Enter] {
+            a.on_key(key(k), true, later);
+        }
+        assert!(rx.try_recv().is_err(), "a burst answered the approval");
+        assert!(a.approval.as_ref().is_some_and(|p| p.chosen.is_none()));
+        a.on_key(key(KeyCode::Char('y')), false, later);
+        assert!(rx.try_recv().unwrap());
+
+        // Nor the bypass confirm.
+        let mut a = sized(100, 30);
+        let now = Instant::now();
+        a.on_key(back_tab(), false, now);
+        for k in [KeyCode::Char('y'), KeyCode::Down, KeyCode::Enter] {
+            a.on_key(key(k), true, now + ANSWER_GRACE * 2);
+        }
+        assert!(a.confirm.is_some());
+        assert_eq!(a.mode(), Auto);
+
+        // Nor a picker.
+        let mut a = sized(100, 30);
+        let (tx, mut prx) = oneshot::channel();
+        let item = |s: &str| PickItem {
+            label: s.into(),
+            hint: String::new(),
+            columns: Vec::new(),
+        };
+        a.open_picker("Pick", vec![item("one"), item("two")], tx);
+        for k in [KeyCode::Char('2'), KeyCode::Enter, KeyCode::Esc] {
+            a.on_key(key(k), true, now);
+        }
+        assert!(prx.try_recv().is_err(), "a burst answered the picker");
+        assert!(a.picker.is_some());
+    }
+
+    #[test]
+    fn enter_right_after_approval_opens_is_ignored() {
+        let mut a = sized(100, 30);
+        let mut rx = ask_c2(&mut a, "");
+        let opened = a.approval.as_ref().unwrap().opened;
+        let soon = opened + Duration::from_millis(100);
+        for k in [KeyCode::Enter, KeyCode::Char('y'), KeyCode::Char('n')] {
+            a.on_key(key(k), false, soon);
+        }
+        assert!(rx.try_recv().is_err(), "answered right after it opened");
+        assert!(a.approval.as_ref().is_some_and(|p| p.chosen.is_none()));
+        a.on_key(key(KeyCode::Enter), false, opened + ANSWER_GRACE);
+        assert!(rx.try_recv().unwrap(), "enter runs it once the grace is over");
+
+        // The bypass confirm too.
+        let mut a = sized(100, 30);
+        let now = Instant::now();
+        a.on_key(back_tab(), false, now);
+        a.on_key(key(KeyCode::Down), false, now);
+        for k in [KeyCode::Enter, KeyCode::Char('y')] {
+            a.on_key(key(k), false, now + Duration::from_millis(100));
+        }
+        assert!(a.confirm.is_some());
+        assert_eq!(a.mode(), Auto);
+        a.on_key(key(KeyCode::Enter), false, now + ANSWER_GRACE);
+        assert_eq!(a.mode(), Bypass);
+    }
+
+    #[test]
+    fn done_card_for_cli_started_task_after_resume() {
+        // `prometheus --resume <id> "task"`: restored totals, then the
+        // task the CLI started itself, with no request_input.
+        let mut a = sized(100, 30);
+        a.on_event(
+            Event::StatsUpdated {
+                stats: SessionStats {
+                    turns: 40,
+                    turns_saved: 90,
+                    chains: 30,
+                    clean_chains: 25,
+                    steps_run: 200,
+                    input_tokens: 4_000_000,
+                    wall_ms: 600_000,
+                    max_chain_len: 8,
+                    ..Default::default()
+                },
+            },
+            Instant::now(),
+        );
+        let t0 = Instant::now();
+        a.on_event(Event::UserMessage { text: "fix it".into() }, t0);
+        assert!(a.is_busy(), "Esc can cancel a CLI-started task");
+        let t = texts(&a.take_commits()).join("\n");
+        assert!(t.contains("fix it"), "{t}");
+        a.on_event(
+            Event::TaskFinished {
+                summary: "Fixed".into(),
+                stats: SessionStats {
+                    turns: 43,
+                    turns_saved: 95,
+                    chains: 32,
+                    clean_chains: 26,
+                    steps_run: 210,
+                    input_tokens: 4_050_000,
+                    wall_ms: 600_000,
+                    max_chain_len: 8,
+                    ..Default::default()
+                },
+            },
+            t0 + Duration::from_secs(9),
+        );
+        let t = texts(&a.take_commits()).join("\n");
+        assert!(t.contains("3 model calls instead of 8"), "{t}");
+        assert!(t.contains("2 chains, 1 clean   10 steps   50.0k tokens"), "{t}");
+        assert!(t.contains("9.0s"), "{t}");
+        assert!(!t.contains("43 model calls"), "{t}");
+    }
+
+    #[test]
+    fn plain_mode_welcome_is_the_compact_header() {
+        let theme = Theme::builtin("ember", ColorDepth::None, &Glyphs::UNICODE);
+        let opts = AppOptions {
+            plain: true,
+            ..AppOptions::default()
+        };
+        let mut a = App::new(theme, opts, 100, 1000);
+        a.set_session_info(info());
+        a.on_event(
+            Event::SessionStarted {
+                session_id: "s".into(),
+                model: "claude-code:opus".into(),
+                cwd: "/srv/code/tokenly".into(),
+                max_chain_len: 6,
+            },
+            Instant::now(),
+        );
+        let t = texts(&a.take_commits());
+        let body: Vec<&String> = t.iter().filter(|l| !l.is_empty()).collect();
+        assert_eq!(body.len(), 3, "{t:#?}");
+        assert!(body[0].contains("prometheus"), "{t:#?}");
+        assert!(t.iter().all(|l| !l.contains('╭') && !l.contains('│')), "{t:#?}");
+    }
+
+    #[test]
+    fn plain_mode_mode_command_prints_notices() {
+        let theme = Theme::builtin("ember", ColorDepth::None, &Glyphs::UNICODE);
+        let opts = AppOptions {
+            plain: true,
+            ..AppOptions::default()
+        };
+        let mut a = App::new(theme, opts, 100, 1000);
+        let now = Instant::now();
+        a.on_line("/mode", now);
+        assert!(a.picker.is_none(), "plain mode cannot draw a picker");
+        let t = texts(&a.take_commits()).join("\n");
+        for m in MODES {
+            assert!(t.contains(m.ui_name()), "{t}");
+        }
+        assert!(t.contains("auto (current)"), "{t}");
+
+        a.on_line("/mode ask", now);
+        assert_eq!(a.mode(), Ask);
+        let t = texts(&a.take_commits()).join("\n");
+        assert!(t.contains(&format!("mode ask: {}", Ask.description())), "{t}");
+        a.on_line("/mode auto", now);
+        assert_eq!(a.mode(), Auto);
+        let t = texts(&a.take_commits()).join("\n");
+        assert!(t.contains(&format!("mode auto: {}", Auto.description())), "{t}");
+    }
+
+    #[test]
     fn shift_tab_cycles_modes() {
         let mut a = sized(100, 30);
         let now = Instant::now();
@@ -3748,7 +3982,7 @@ mod tests {
         assert!(body.contains("Meant for a sandbox or a throwaway branch."), "{body}");
         assert!(!body.contains('…'), "{body}");
 
-        a.on_key(key(KeyCode::Char('n')), false, now);
+        a.on_key(key(KeyCode::Char('n')), false, now + ANSWER_GRACE);
         assert_eq!(a.mode(), Auto);
         assert!(!live_at(&a, now).iter().any(|l| l.contains("Switch to bypass")));
 
@@ -3782,7 +4016,7 @@ mod tests {
             .find(|l| l.plain_text().contains("Switch to bypass?"))
             .unwrap();
         assert_eq!(top.spans[0].style, a.theme.style(Role::Surprise));
-        a.on_key(key(KeyCode::Char('y')), false, now);
+        a.on_key(key(KeyCode::Char('y')), false, now + ANSWER_GRACE);
         assert_eq!(a.mode(), Bypass);
         assert!(!live_at(&a, now).iter().any(|l| l.contains("Switch to bypass")));
 
@@ -3816,13 +4050,13 @@ mod tests {
 
         // Arrows and Enter work too: n is preselected, Enter on it stays.
         a.on_key(back_tab(), false, now);
-        a.on_key(key(KeyCode::Enter), false, now);
+        a.on_key(key(KeyCode::Enter), false, now + ANSWER_GRACE);
         assert_eq!(a.mode(), Auto);
         a.on_key(back_tab(), false, now);
         a.on_key(key(KeyCode::Down), false, now);
         let t = live_at(&a, now);
         assert!(t.iter().any(|l| l.starts_with("│ › y  Bypass")), "{t:#?}");
-        a.on_key(key(KeyCode::Enter), false, now);
+        a.on_key(key(KeyCode::Enter), false, now + ANSWER_GRACE);
         assert_eq!(a.mode(), Bypass);
     }
 
@@ -3917,7 +4151,7 @@ mod tests {
         let mut a = sized(100, 30);
         a.mode_cell.set(Ask);
         let mut rx = ask_c2(&mut a, "");
-        a.on_key(key(KeyCode::Char('a')), false, Instant::now());
+        a.on_key(key(KeyCode::Char('a')), false, answer_at());
         assert!(rx.try_recv().unwrap());
         assert_eq!(a.mode_cell.get(), Auto);
     }
@@ -3934,9 +4168,9 @@ mod tests {
         let last = t.last().unwrap();
         assert!(last.starts_with("  press y / n, or ↑ ↓ and enter"), "{last}");
         assert!(last.ends_with("esc declines"), "{last}");
-        a.on_key(key(KeyCode::Char('a')), false, now);
+        a.on_key(key(KeyCode::Char('a')), false, answer_at());
         assert!(rx.try_recv().is_err(), "a is not offered in auto");
-        a.on_key(key(KeyCode::Char('n')), false, now);
+        a.on_key(key(KeyCode::Char('n')), false, answer_at());
         assert!(!rx.try_recv().unwrap());
         assert_eq!(a.mode(), Auto);
     }
@@ -3950,7 +4184,7 @@ mod tests {
         a.on_key(key(KeyCode::Down), false, now);
         let t = live_at(&a, now);
         assert!(t.iter().any(|l| l.starts_with("│ › a  Run it, and switch")), "{t:#?}");
-        a.on_key(key(KeyCode::Enter), false, now);
+        a.on_key(key(KeyCode::Enter), false, answer_at());
         assert!(rx.try_recv().unwrap());
         assert_eq!(a.mode(), Auto);
     }
@@ -3971,7 +4205,7 @@ mod tests {
         let t = live_at(&a, now);
         assert!(t.iter().any(|l| l.starts_with("╭─ Run chain c2?")), "{t:#?}");
         assert!(t.iter().any(|l| l.contains("a  Run it, and switch to auto")), "{t:#?}");
-        a.on_key(key(KeyCode::Char('y')), false, now);
+        a.on_key(key(KeyCode::Char('y')), false, answer_at());
         assert!(rx.try_recv().unwrap());
     }
 
@@ -4861,7 +5095,7 @@ mod tests {
         let mut rx = ask_c2(&mut a, "");
         // Bypass was switched on while the prompt waited.
         a.mode_cell.set(Bypass);
-        a.on_key(key(KeyCode::Char('a')), false, Instant::now());
+        a.on_key(key(KeyCode::Char('a')), false, answer_at());
         assert!(rx.try_recv().unwrap());
         assert_eq!(a.mode(), Bypass);
     }

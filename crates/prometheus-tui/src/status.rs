@@ -11,7 +11,7 @@ use prometheus_protocol::config::PermissionMode;
 
 use crate::SessionInfo;
 use crate::app::{fmt_tokens, savings_bar, short_home};
-use crate::style::{Line, Style, str_width, truncate_str, truncate_str_start};
+use crate::style::{Line, Style, sanitize, str_width, truncate_str, truncate_str_start};
 use crate::theme::{Role, Theme};
 use crate::wrap::indent;
 
@@ -139,6 +139,12 @@ fn basename(path: &str) -> &str {
         .unwrap_or(path)
 }
 
+/// A `SessionInfo` string made safe for one status row: escapes and
+/// control characters go (as on the welcome card), newlines become spaces.
+fn clean(s: &str) -> String {
+    sanitize(s).replace('\n', " ").trim().to_owned()
+}
+
 fn branch_label(t: &Theme, branch: &str) -> Line {
     muted(t, "(")
         .push(branch, t.style(Role::Rewind))
@@ -154,14 +160,14 @@ pub fn status_row_1(t: &Theme, w: usize, info: &SessionInfo, mode: PermissionMod
         left.push(Seg::new(
             1,
             "",
-            Line::styled(info.model_display.clone(), t.style(Role::Text)),
+            Line::styled(clean(&info.model_display), t.style(Role::Text)),
         ));
         if !info.route.is_empty() {
-            left.push(Seg::new(6, " ", muted(t, info.route.clone())));
+            left.push(Seg::new(6, " ", muted(t, clean(&info.route))));
         }
     }
     if !info.cwd.is_empty() {
-        let full = short_home(&info.cwd);
+        let full = clean(&short_home(&info.cwd));
         let base = basename(&full).to_owned();
         // A long path is cut from the start, keeping the folder name.
         let room = (w / 3).max(str_width(&base)).max(12);
@@ -170,7 +176,7 @@ pub fn status_row_1(t: &Theme, w: usize, info: &SessionInfo, mode: PermissionMod
             .or_short(3, Line::styled(base, t.style(Role::Text)));
         left.push(cwd);
         if let Some(b) = info.branch.as_deref().filter(|b| !b.is_empty()) {
-            left.push(Seg::new(4, " ", branch_label(t, b)));
+            left.push(Seg::new(4, " ", branch_label(t, &clean(b))));
         }
     }
     let right = Seg::new(2, "", mode_label(t, mode, true)).or_short(0, mode_label(t, mode, false));
@@ -283,18 +289,18 @@ pub fn status_folded(
         left.push(Seg::new(
             2,
             "",
-            Line::styled(info.model_display.clone(), t.style(Role::Text)),
+            Line::styled(clean(&info.model_display), t.style(Role::Text)),
         ));
     }
     if !info.cwd.is_empty() {
-        let full = short_home(&info.cwd);
+        let full = clean(&short_home(&info.cwd));
         left.push(Seg::new(
             4,
             "   ",
             Line::styled(basename(&full).to_owned(), t.style(Role::Text)),
         ));
         if let Some(b) = info.branch.as_deref().filter(|b| !b.is_empty()) {
-            left.push(Seg::new(5, " ", branch_label(t, b)));
+            left.push(Seg::new(5, " ", branch_label(t, &clean(b))));
         }
     }
     let s = stats;
@@ -386,6 +392,28 @@ mod tests {
             branch: Some("fix/expired-refresh".into()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn row_1_sanitizes_session_info() {
+        let t = theme();
+        let info = SessionInfo {
+            model_display: "Opus\x1b[31m 5.5\n".into(),
+            route: "claude\x07-code".into(),
+            cwd: "/srv/\x1b]0;pwned\x07code/tok\renly".into(),
+            branch: Some("main\x1b[2J".into()),
+            ..Default::default()
+        };
+        let text = status_row_1(&t, 99, &info, PermissionMode::AskIrreversible).plain_text();
+        assert!(!text.chars().any(|c| c.is_control()), "{text:?}");
+        assert!(text.contains("Opus 5.5"), "{text:?}");
+        assert!(text.contains("(main)"), "{text:?}");
+        assert!(!text.contains("pwned"), "{text:?}");
+        let stats = SessionStats::default();
+        let folded = status_folded(&t, 60, &info, &stats, PermissionMode::AskIrreversible, false);
+        let text = folded.plain_text();
+        assert!(!text.chars().any(|c| c.is_control()), "{text:?}");
+        assert!(text.contains("Opus 5.5"), "{text:?}");
     }
 
     #[test]
