@@ -124,7 +124,13 @@ pub struct TuiOptions {
     /// shows it and writes it (shift+tab, `/mode`, answering `a`). Without
     /// one the UI keeps its own, starting in auto.
     pub mode: Option<ModeCell>,
+    /// Labels of the running background processes (`web :5173`), shown
+    /// in a row above the status line while any exist.
+    pub background: Option<BackgroundLister>,
 }
+
+/// Lists running background processes for the status area.
+pub type BackgroundLister = Arc<dyn Fn() -> Vec<String> + Send + Sync>;
 
 impl TuiOptions {
     pub fn from_config(ui: &UiConfig) -> Self {
@@ -261,6 +267,7 @@ impl Tui {
         };
         let mut app = App::new(theme.clone(), app_opts, width as usize, height as usize);
         app.set_cancel(opts.cancel.clone());
+        app.set_background(opts.background.clone());
         app.set_history(history);
         app.set_extensions(opts.extension_commands.clone());
         let mode = opts
@@ -792,6 +799,7 @@ mod tests {
             cmd: c.into(),
             observe: false,
             timeout_secs: None,
+            background: None,
         };
         assert_eq!(
             fallback_classify(&shell("pytest -q"), &safety),

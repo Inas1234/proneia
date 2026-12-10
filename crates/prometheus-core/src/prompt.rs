@@ -575,9 +575,12 @@ mod tests {
             n += 1;
         }
         assert_eq!(
-            n, 4,
-            "multi-edit, observe chain, surprise chain, and the clean follow-up chain"
+            n, 5,
+            "multi-edit, background server chain, observe chain, surprise chain, and the clean follow-up chain"
         );
+        // Background processes: the step shape and the rollback caveat.
+        assert!(p.contains(r#""background": "web""#));
+        assert!(p.contains("Restoring the workspace does not stop background processes"));
     }
 
     #[test]

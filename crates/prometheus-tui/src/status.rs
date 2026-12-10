@@ -315,6 +315,15 @@ pub fn status_folded(
     compose(t, w, left, Some(right))
 }
 
+/// Background processes the agent started, above the status rows:
+/// `background  web :5173 · api (exited 1)`, cut at the right edge.
+pub fn background_row(t: &Theme, w: usize, labels: &[String]) -> Line {
+    let head = "background  ";
+    let text = labels.iter().map(|l| clean(l)).collect::<Vec<_>>().join(" · ");
+    let room = w.saturating_sub(str_width(head)).max(1);
+    muted(t, head).push(truncate_str(&text, room, t.glyphs.ellipsis), t.style(Role::Text))
+}
+
 /// The keys of a framed choice, in place of status row 2:
 /// `press y / a / n, or ↑ ↓ and enter` with `esc declines` flush right.
 /// The right side gives way first.
@@ -392,6 +401,16 @@ mod tests {
             branch: Some("fix/expired-refresh".into()),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn background_row_lists_processes_and_fits() {
+        let t = theme();
+        let labels = vec!["web :5173".to_string(), "api\x1b[2J (exited 1)".to_string()];
+        let text = background_row(&t, 80, &labels).plain_text();
+        assert_eq!(text, "background  web :5173 · api (exited 1)");
+        let narrow = background_row(&t, 20, &labels);
+        assert!(narrow.width() <= 20, "{:?}", narrow.plain_text());
     }
 
     #[test]

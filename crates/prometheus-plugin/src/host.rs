@@ -19,7 +19,7 @@ use crate::plugin::{PluginExtension, PluginInfo};
 use crate::wire::{self, HostInfo, InitializeParams, InitializeResult};
 
 /// Step types the executor implements itself.
-pub const BUILTIN_TOOLS: &[&str] = &["read", "shell", "edit", "write", "finish"];
+pub const BUILTIN_TOOLS: &[&str] = &["read", "shell", "edit", "write", "finish", "logs", "stop"];
 
 /// Predicates `prometheus-expect` implements itself (the named fields of `Expect`).
 pub const BUILTIN_PREDICATES: &[&str] = &[

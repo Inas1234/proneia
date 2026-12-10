@@ -94,7 +94,7 @@ fn sanitizes_chain_schema_for_gemini() {
     let step = &s["properties"]["steps"]["items"];
     assert_eq!(
         step["properties"]["do"]["enum"],
-        json!(["read", "shell", "edit", "write", "finish"])
+        json!(["read", "shell", "edit", "write", "finish", "logs", "stop"])
     );
     assert_eq!(step["required"], json!(["id", "do"]));
     let expect = &step["properties"]["expect"];

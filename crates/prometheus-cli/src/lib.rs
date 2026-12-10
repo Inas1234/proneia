@@ -388,7 +388,19 @@ async fn session(cli: Cli, workspace: PathBuf) -> Result<()> {
     opts.history_file = prometheus_core::prometheus_home().map(|h| h.join("history"));
     opts.version = Some(env!("CARGO_PKG_VERSION").to_string());
     opts.plain = cli.plain || cli.print;
+    let list = parts.executor.processes().lister();
+    opts.background = Some(Arc::new(move || list().iter().map(|p| p.label()).collect()));
     let tui = Tui::new(Theme::from_config(&config.ui)?, opts)?;
+    // Ctrl-C as a signal (line mode; the full UI reads it as a key): stop
+    // the background processes before exiting. A Job Object already ends
+    // them on Windows whenever Prometheus exits; Unix needs this.
+    let procs = parts.executor.processes().clone();
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            procs.kill_all_now();
+            std::process::exit(130);
+        }
+    });
     tui.set_model(&config.model);
 
     // The model is configured in the app. Try to bring it up, but if it is not
@@ -430,6 +442,9 @@ async fn session(cli: Cli, workspace: PathBuf) -> Result<()> {
     let auto = AutoApprove;
     let approver: &dyn Approver = if cli.print && config.safety.mode != PermissionMode::Autonomous { &auto } else { &tui };
     let result = drive(&cli, &mut agent, &tui, approver, &cancel, &mut settings, &parts, &workspace).await;
+    for line in parts.executor.stop_background().await {
+        tracing::info!("session end: {line}");
+    }
 
     if let Some(mut a) = agent
         && let Err(e) = a.end_session().await

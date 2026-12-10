@@ -17,7 +17,7 @@ pub mod schema;
 pub mod side_effect;
 pub mod validate;
 
-pub use chain::{Action, Chain, EditPair, LineRange, Step, StepKind};
+pub use chain::{Action, Background, Chain, EditPair, LineRange, Ready, Step, StepKind};
 pub use checkpoint::{CheckpointBackend, CheckpointId, RestoreSummary};
 pub use config::{Config, ModeCell};
 pub use event::{Event, EventSink, SessionStats};

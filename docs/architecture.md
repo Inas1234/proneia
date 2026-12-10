@@ -75,7 +75,9 @@ prometheus-exec       Executor: ChainRunner. Validates, classifies, approves, ch
                       runs steps, checks expectations, stops on the first surprise, rolls back,
                       truncates output, writes logs, renders the model-facing result text
                       edits.rs: multi-edit (`edit` with `edits: [{find, replace, all?}]`, all
-                      pairs or none) and the "rewrote N KB, M% unchanged" note on large writes
+                      pairs or none) and the "rewrote N KB, M% unchanged" note on large writes;
+                      procs.rs: background processes (`shell` + `background`, `logs`, `stop`),
+                      killed as whole trees (Job Object / process group) on stop, cancel, exit
 prometheus-models     adapters: anthropic (API key), claude_code (subscription via CLI),
                       openai (OpenAI-compatible), gemini; parse.rs (tolerant chain parser);
                       registry.rs (provider:model -> adapter); auth.rs (stored keys, login)
@@ -131,6 +133,7 @@ model is done.
 | `<ws>/AGENTS.md`, else `<ws>/CLAUDE.md` | project instructions in the system prompt (40 KB cap with the user file; `agent.project_instructions = false` turns both off) |
 | `<ws>/.prometheus/notes.md` | one line per surprise; loaded into the stable prefix |
 | `<ws>/.prometheus/logs/<chain>-<step>.log` | full step output |
+| `<ws>/.prometheus/logs/bg-<name>.log` | output of a background process (`shell` with `background`) |
 | `<ws>/.prometheus/sessions/<id>.jsonl` | event log, used for resume and replay |
 | `refs/prometheus/<task-id>/<chain>-<step>` | checkpoints (git) |
 

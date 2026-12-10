@@ -19,6 +19,7 @@ use crate::classify::GlobClassifier;
 use crate::edits;
 use crate::output::{head_tail, lines_changed, write_log};
 use crate::paths::{absolute, resolve};
+use crate::procs::{DEFAULT_READY_SECS, LOGS_TOOL, Processes, STOP_TOOL};
 use crate::render::{self, Observed, SurpriseText};
 use crate::shell::{End, Shell, detect_shell, run_shell};
 
@@ -43,6 +44,8 @@ pub struct Executor {
     mode: ModeCell,
     /// The mode seen at the start of the previous chain, to log changes.
     last_mode: Mutex<Option<PermissionMode>>,
+    /// Background processes started by `shell` steps with `background`.
+    procs: Processes,
 }
 
 impl Executor {
@@ -68,10 +71,17 @@ impl Executor {
         let specs: Vec<ToolSpec> = tools.values().map(|(_, t)| t.clone()).collect();
         let classifier = GlobClassifier::new(&config.safety, &specs)?.with_workspace(&workspace);
         let mut tool_names: Vec<String> = tools.keys().cloned().collect();
+        for t in [LOGS_TOOL, STOP_TOOL] {
+            if !tools.contains_key(t) {
+                tool_names.push(t.to_owned());
+            }
+        }
         tool_names.sort();
         let mut predicate_names: Vec<String> = predicates.keys().cloned().collect();
         predicate_names.sort();
         let mode = ModeCell::new(config.safety.mode);
+        let shell = detect_shell().clone();
+        let procs = Processes::new(workspace.clone(), shell.clone());
         Ok(Self {
             workspace,
             config,
@@ -83,9 +93,10 @@ impl Executor {
             predicates,
             tool_names,
             predicate_names,
-            shell: detect_shell().clone(),
+            shell,
             mode,
             last_mode: Mutex::new(None),
+            procs,
         })
     }
 
@@ -165,6 +176,28 @@ impl Executor {
         &self.classifier
     }
 
+    /// The background processes of this session (for the UI and shutdown).
+    pub fn processes(&self) -> &Processes {
+        &self.procs
+    }
+
+    /// Stop every background process; one line per process stopped.
+    pub async fn stop_background(&self) -> Vec<String> {
+        self.procs.stop_all().await
+    }
+
+    /// After a cancelled chain, stop the background processes too.
+    async fn after_run(&self, cancel: &prometheus_protocol::Cancel, events: &dyn prometheus_protocol::EventSink) {
+        if !cancel.is_cancelled() || self.procs.list().is_empty() {
+            return;
+        }
+        let stopped = self.procs.stop_all().await;
+        events.emit(Event::Notice {
+            level: NoticeLevel::Info,
+            message: format!("cancelled: {}", stopped.join("; ")),
+        });
+    }
+
     /// Name of the shell `shell` steps run in (`bash`, `powershell` or `sh`).
     pub fn shell_name(&self) -> String {
         self.shell.name()
@@ -180,6 +213,7 @@ impl Executor {
 
     fn is_observe(&self, step: &Step) -> bool {
         match &step.action {
+            Action::Custom { tool, .. } if tool == LOGS_TOOL => true,
             Action::Custom { tool, .. } => self.tools.get(tool).is_some_and(|(_, t)| t.observe),
             a => a.is_observe(),
         }
@@ -329,7 +363,9 @@ impl Executor {
         };
 
         // Output, logs.
-        let log_path = if run.log && !run.output.is_empty() {
+        let log_path = if run.log_path.is_some() {
+            run.log_path.clone()
+        } else if run.log && !run.output.is_empty() {
             match write_log(&self.workspace, chain_id, &step.id, &run.output) {
                 Ok(p) => Some(p),
                 Err(e) => {
@@ -398,6 +434,9 @@ impl Executor {
         if let Some(a) = &run.advice {
             st.advice.push(format!("note: {} {a}", step.id));
         }
+        if let (Some(line), false) = (&run.extra, failed) {
+            st.extra.push(line.clone());
+        }
         if failed {
             st.surprise = Some(Surprised {
                 index: i,
@@ -425,10 +464,11 @@ impl Executor {
             surprise,
             finish,
             advice,
+            extra: step_extra,
         } = st;
         let (outcome, mut model_text) = match surprise {
             None => {
-                let mut extra = Vec::new();
+                let mut extra = step_extra;
                 let outcome = match finish {
                     Some((summary, checks)) => {
                         extra.push(if checks.is_empty() {
@@ -739,6 +779,7 @@ impl Executor {
             surprise: None,
             finish: None,
             advice: Vec::new(),
+            extra: Vec::new(),
         };
         let mut deadline: Option<Instant> = None;
         // Once a step is held back (it may not start early, fails its own
@@ -1070,6 +1111,42 @@ impl Executor {
             Action::MultiEdit { path, edits } => self.multi_edit(path, edits),
             Action::Write { path, content } => self.write(path, content),
             Action::Shell {
+                cmd,
+                timeout_secs,
+                background: Some(bg),
+                ..
+            } => {
+                let secs = bg
+                    .ready
+                    .as_ref()
+                    .and_then(|r| r.timeout_secs)
+                    .or(*timeout_secs)
+                    .unwrap_or(DEFAULT_READY_SECS)
+                    .max(1);
+                let step_deadline = deadline.min(Instant::now() + Duration::from_secs(secs));
+                let events = cx.events;
+                let mut on_line = |line: &str| {
+                    events.emit(Event::StepOutputDelta {
+                        chain_id: chain_id.to_owned(),
+                        step_id: step.id.clone(),
+                        text: format!("{line}\n"),
+                    })
+                };
+                let s = self
+                    .procs
+                    .start(&bg.name, cmd, bg.ready.as_ref(), step_deadline, cx.cancel, &mut on_line)
+                    .await;
+                StepRun {
+                    output: s.output,
+                    failure: s.failure,
+                    log_path: (!s.log_path.is_empty()).then_some(s.log_path),
+                    extra: Some(s.status),
+                    ..StepRun::default()
+                }
+            }
+            Action::Custom { tool, args } if tool == LOGS_TOOL => self.logs(args),
+            Action::Custom { tool, args } if tool == STOP_TOOL => self.stop(args).await,
+            Action::Shell {
                 cmd, timeout_secs, ..
             } => {
                 let step_deadline = match timeout_secs {
@@ -1084,6 +1161,59 @@ impl Executor {
             }
             Action::Finish { .. } => self.finish(chain_id, &step.id, deadline, limit, cx).await,
             Action::Custom { tool, args } => self.custom(tool, args, deadline, limit, cx).await,
+        }
+    }
+
+    /// `{"do":"logs","name":"web","lines":40}`: recent output of a
+    /// background process. `name` may be left out when only one exists.
+    fn logs(&self, args: &serde_json::Map<String, serde_json::Value>) -> StepRun {
+        let name = match proc_name(args) {
+            Some(n) => n,
+            None => match self.procs.list().as_slice() {
+                [only] => only.name.clone(),
+                [] => return StepRun::failed("no background process is running".into()),
+                many => {
+                    let names: Vec<&str> = many.iter().map(|p| p.name.as_str()).collect();
+                    return StepRun::failed(format!("`logs` needs a `name` ({})", names.join(", ")));
+                }
+            },
+        };
+        let lines = match args.get("lines") {
+            Some(serde_json::Value::Number(n)) => n.as_u64().unwrap_or(50) as usize,
+            Some(serde_json::Value::String(s)) => s.trim().parse().unwrap_or(50),
+            _ => 50,
+        };
+        match self.procs.logs(&name, lines) {
+            Ok(l) => StepRun {
+                output: l.text,
+                note: Some(l.header),
+                ..StepRun::default()
+            },
+            Err(why) => StepRun::failed(why),
+        }
+    }
+
+    /// `{"do":"stop","name":"web"}`; without a name (or `"*"`) stops all.
+    async fn stop(&self, args: &serde_json::Map<String, serde_json::Value>) -> StepRun {
+        let lines = match proc_name(args).filter(|n| n != "*") {
+            Some(name) => match self.procs.stop(&name).await {
+                Some(line) => vec![line],
+                None => vec![format!("no background process named `{name}` was running")],
+            },
+            None => {
+                let all = self.procs.stop_all().await;
+                if all.is_empty() {
+                    vec!["no background process was running".to_owned()]
+                } else {
+                    all
+                }
+            }
+        };
+        let output = lines.join("\n");
+        StepRun {
+            extra: Some(output.clone()),
+            output,
+            ..StepRun::default()
         }
     }
 
@@ -1434,10 +1564,25 @@ impl ChainRunner for Executor {
                 return self.unrun(&cx, &chain, ChainOutcome::Declined { reason }, started);
             }
         };
-        self.run_checked(chain, &cx, started).await
+        let report = self.run_checked(chain, &cx, started).await;
+        self.after_run(cx.cancel, cx.events).await;
+        report
     }
 
     async fn run_streamed(&self, feed: &mut dyn StepFeed, cx: RunContext<'_>) -> StreamedRun {
+        let (cancel, events) = (cx.cancel, cx.events);
+        let run = self.run_streamed_inner(feed, cx).await;
+        self.after_run(cancel, events).await;
+        run
+    }
+
+    async fn end_task(&self) -> anyhow::Result<()> {
+        self.checkpoints.end_task().await
+    }
+}
+
+impl Executor {
+    async fn run_streamed_inner(&self, feed: &mut dyn StepFeed, cx: RunContext<'_>) -> StreamedRun {
         self.note_mode(&cx);
         if !self.starts_early() {
             loop {
@@ -1452,10 +1597,6 @@ impl ChainRunner for Executor {
         }
         self.stream_chain(feed, cx).await
     }
-
-    async fn end_task(&self) -> anyhow::Result<()> {
-        self.checkpoints.end_task().await
-    }
 }
 
 /// Per-step state of a chain while it runs.
@@ -1467,6 +1608,8 @@ struct ChainRun {
     finish: Option<(String, Vec<String>)>,
     /// Lines for the model about how steps were written (large rewrites).
     advice: Vec<String>,
+    /// Lines for the clean report (background processes started/stopped).
+    extra: Vec<String>,
 }
 
 impl ChainRun {
@@ -1477,6 +1620,7 @@ impl ChainRun {
             surprise: None,
             finish: None,
             advice: Vec::new(),
+            extra: Vec::new(),
         }
     }
 }
@@ -1511,6 +1655,10 @@ struct StepRun {
     final_failure: Option<String>,
     /// A line for the model's report, e.g. a large file rewritten in full.
     advice: Option<String>,
+    /// Log to point at instead of writing one (background processes).
+    log_path: Option<String>,
+    /// One line for the clean chain report.
+    extra: Option<String>,
 }
 
 impl StepRun {
@@ -1550,6 +1698,15 @@ impl StepRun {
             }
         }
     }
+}
+
+/// The `name` argument of `logs`/`stop`.
+fn proc_name(args: &serde_json::Map<String, serde_json::Value>) -> Option<String> {
+    args.get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 fn pending_report(s: &Step) -> StepReport {

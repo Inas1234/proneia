@@ -87,6 +87,10 @@ fn unknown_tool(step: &Step, cx: &ValidationContext<'_>) -> Option<String> {
 fn expect_errors(step: &Step, class: SideEffect, cx: &ValidationContext<'_>) -> Vec<String> {
     let id = &step.id;
     let mut errs = Vec::new();
+    let background = match &step.action {
+        Action::Shell { background, .. } => background.as_ref(),
+        _ => None,
+    };
     if let Some(e) = &step.expect {
         for k in e.custom.keys() {
             if !cx.custom_predicates.iter().any(|p| p == k) {
@@ -100,14 +104,21 @@ fn expect_errors(step: &Step, class: SideEffect, cx: &ValidationContext<'_>) -> 
         for name in e.builtin_names() {
             if let Some(why) = predicate_kind_error(name, kind) {
                 errs.push(format!("step {id}: {why}{}", kind_hint(name, kind)));
+            } else if background.is_some() && matches!(name, "exit" | "exit_nonzero" | "tests") {
+                errs.push(format!(
+                    "step {id}: `{name}` does not apply to a background shell step (the process keeps running); use `ready`, or `contains`/`matches` on its startup output"
+                ));
             }
         }
     }
     let needs_expect = class.is_mutating() && !matches!(step.action, Action::Finish { .. });
     let has_real = step.expect.as_ref().is_some_and(|e| !e.is_empty());
-    if needs_expect && !has_real {
+    // A background process's readiness condition is a real check.
+    let has_ready = background.and_then(|b| b.ready.as_ref()).is_some_and(|r| !r.is_empty());
+    if needs_expect && !has_real && !has_ready {
+        let or_ready = if background.is_some() { " or a `ready` condition" } else { "" };
         errs.push(format!(
-            "step {id} ({}) changes the workspace and needs an `expect` with at least one predicate",
+            "step {id} ({}) changes the workspace and needs an `expect` with at least one predicate{or_ready}",
             step.action.summary()
         ));
     }
@@ -257,6 +268,31 @@ mod tests {
             .filter(|e| !e.contains("irreversible") && !e.contains("must be the last step"))
             .collect();
         assert_eq!(without_chain_rules, flat);
+    }
+
+    #[test]
+    fn background_shell_needs_ready_or_expect_and_no_exit() {
+        let c = chain(r#"{"steps":[{"id":"s1","do":"shell","cmd":"npm run dev","background":"web","ready":{"port":3000}}]}"#);
+        validate(&c, &cx_mutating()).unwrap();
+        let c = chain(r#"{"steps":[{"id":"s1","do":"shell","cmd":"npm run dev","background":"web","ready":{"timeout_secs":5}}]}"#);
+        let errs = validate(&c, &cx_mutating()).unwrap_err();
+        assert!(errs[0].contains("or a `ready` condition"), "{errs:?}");
+        let c = chain(r#"{"steps":[{"id":"s1","do":"shell","cmd":"npm run dev","background":"web","expect":{"exit":0}}]}"#);
+        let errs = validate(&c, &cx_mutating()).unwrap_err();
+        assert!(errs[0].contains("`exit` does not apply to a background shell step"), "{errs:?}");
+        let c = chain(r#"{"steps":[{"id":"s1","do":"shell","cmd":"npm run dev","background":"web","expect":{"contains":"ready"}}]}"#);
+        validate(&c, &cx_mutating()).unwrap();
+    }
+
+    struct AllMutating;
+    impl Classifier for AllMutating {
+        fn classify(&self, _: &Step) -> SideEffect {
+            SideEffect::Compensable
+        }
+    }
+
+    fn cx_mutating() -> ValidationContext<'static> {
+        ValidationContext { classifier: &AllMutating, max_steps: 8, custom_tools: &[], custom_predicates: &[] }
     }
 
     #[test]

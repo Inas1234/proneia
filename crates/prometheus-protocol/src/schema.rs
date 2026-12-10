@@ -37,7 +37,8 @@ fn expect_schema() -> Value {
 
 /// Schema for a chain, including any extension tools as extra `do` values.
 pub fn chain_schema(custom_tools: &[ToolSpec]) -> Value {
-    let mut verbs: Vec<Value> = ["read", "shell", "edit", "write", "finish"].iter().map(|v| json!(v)).collect();
+    let mut verbs: Vec<Value> =
+        ["read", "shell", "edit", "write", "finish", "logs", "stop"].iter().map(|v| json!(v)).collect();
     verbs.extend(custom_tools.iter().map(|t| json!(t.name)));
     json!({
         "type": "object",
@@ -53,9 +54,17 @@ pub fn chain_schema(custom_tools: &[ToolSpec]) -> Value {
                         "id": {"type": "string", "description": "short id unique in the chain, e.g. s1"},
                         "do": {"type": "string", "enum": verbs},
                         "path": {"type": "string"},
-                        "lines": {"type": "string", "description": "read: line range like 1-80"},
+                        "lines": {"type": "string", "description": "read: line range like 1-80; logs: how many recent lines, e.g. 40"},
                         "cmd": {"type": "string", "description": "shell: command to run"},
                         "observe": {"type": "boolean", "description": "shell: return output to you; expect becomes optional"},
+                        "background": {"type": "string", "description": "shell: run as a long-lived background process with this name"},
+                        "ready": {"type": "object", "description": "background shell: when it is ready", "properties": {
+                            "output": {"type": "string", "description": "regex its output must match"},
+                            "port": {"type": "integer", "description": "local TCP port that must accept connections"},
+                            "url": {"type": "string", "description": "URL that must answer"},
+                            "timeout_secs": {"type": "integer", "description": "how long to wait (default 60)"}
+                        }},
+                        "name": {"type": "string", "description": "logs/stop: background process name"},
                         "find": {"type": "string", "description": "edit: exact text to replace"},
                         "replace": {"type": "string", "description": "edit: replacement text"},
                         "edits": {"type": "array", "description": "edit: several find/replace pairs for one file, applied in order, all or none (instead of find/replace)", "items": {"type": "object", "properties": {

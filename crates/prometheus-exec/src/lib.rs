@@ -15,9 +15,11 @@ mod edits;
 mod executor;
 mod output;
 mod paths;
+mod procs;
 mod render;
 mod shell;
 
 pub use classify::GlobClassifier;
 pub use executor::{Executor, READ_MAX_LINES};
 pub use output::{clean_line, head_tail, strip_ansi};
+pub use procs::{LOGS_TOOL, ProcInfo, Processes, STOP_TOOL};

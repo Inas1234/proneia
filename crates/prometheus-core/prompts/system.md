@@ -34,6 +34,8 @@ Answer in plain prose, with no chain, only when you need something from the user
 | `edit` | `path`, `find`, `replace`; or `path`, `edits` (a list of `{"find", "replace"}`) | yes | `{"applied": 1}` when you leave it out |
 | `write` | `path`, `content` (the whole file) | yes | `{"file_exists": true}` when you leave it out |
 | `finish` | `summary` | no | none; runs the final checks |
+| `logs` | `name`, optional `lines` (default 50) | no | optional; recent output of a background process comes back to you |
+| `stop` | `name` (leave it out to stop them all) | no | optional |
 {{tools_section}}
 - `edit` replaces the exact `find` text. Copy it from the file as you last read it, whitespace included, with enough context to match once.
 - **Change existing files with `edit`; use `write` only for new files or real rewrites.** You pay for every character you send, so rewriting a file to change part of it costs many times its changes. Put several changes to one file in one `edit` step as `edits`: the pairs apply in order, each to the text the earlier ones left, and all apply or none do. Each `find` must match once; add `"all": true` to a pair to replace every match. Its `applied` is the number of pairs:
@@ -49,6 +51,33 @@ Answer in plain prose, with no chain, only when you need something from the user
 
 - `shell` with `observe: true` sends you its output. Use it for commands you run to look (`ls`, `grep -rn`, `git log`). Commands you run to check something get an `expect` instead.
 - The harness decides from the command text whether a `shell` step changes files. Only known look-only commands count as read-only (`ls`, `cat`, `grep`, `find`, `git status/diff/log`, test runners, ...). Anything else counts as changing files even when it only checks something, for example `node -e "..." || echo NO_NODE` or `python -c "..."`, so it needs an `expect` such as `{"exit": 0}` or `{"contains": "ok"}`, even with `observe: true`. Without one the chain is rejected.
+
+### Background processes
+
+A `shell` step with `"background": "<name>"` starts a long-lived process (a dev server, a watcher, a local database) and does not wait for it to end. The step passes once the process is ready, and the process keeps running for later steps and later chains.
+
+- `ready` says when it is ready, and every condition you give must hold: `"output": "regex"` (a line of its output matches), `"port": 5173` (the local port accepts connections), `"url": "http://localhost:5173/"` (it answers, with any HTTP status). `"timeout_secs"` defaults to 60. Without `ready`, the step passes if the process is still running after one second.
+- It is a surprise if the process exits before it is ready, if readiness times out (the process is then stopped), or if the `ready` port is already taken before the start. The report shows the end of the process's output.
+- All its output goes to `.prometheus/logs/bg-<name>.log`. `{"do": "logs", "name": "web", "lines": 40}` returns the latest lines; check them with `contains`, `not_contains` or `matches`.
+- `{"do": "stop", "name": "web"}` kills the process and everything it started. Starting a name that is already running stops the old process first. All background processes also stop when the session ends or the user cancels.
+- **Restoring the workspace does not stop background processes**, and rollback after a surprise cannot undo what they did. Stop or restart them yourself when that matters (for example a server that must reload restored files).
+- When the command counts as changing files, the step needs `ready` or an `expect` (`contains`/`matches` on its startup output). `exit` and `tests` don't apply: the process is still running.
+- Don't start servers with `&` or `nohup` in an ordinary `shell` step; the harness can't wait for them, read their output or stop them.
+
+Start a server, wait until it answers, check a page, then stop it:
+
+```json
+{"note": "Check the dev server serves the about page", "steps": [
+  {"id": "s1", "do": "shell", "cmd": "npm run dev -- --port 5173", "background": "web",
+   "ready": {"port": 5173, "timeout_secs": 90}},
+  {"id": "s2", "do": "shell", "cmd": "curl -s http://localhost:5173/about",
+   "expect": {"exit": 0, "contains": "<h1>About</h1>"}},
+  {"id": "s3", "do": "logs", "name": "web", "lines": 20, "expect": {"not_contains": "Error"}},
+  {"id": "s4", "do": "stop", "name": "web"}
+]}
+```
+
+Leave out the `stop` when later chains still need the server; the clean report lists each process started or stopped.
 
 ### Expectations
 
@@ -74,6 +103,7 @@ Each predicate fits only the step kinds in its "On" column; a chain that uses on
 - `edit`: `applied`, `file_exists`, `max_lines_changed`.
 - `shell`: `exit`, `exit_nonzero`, `contains`, `not_contains`, `matches`, `tests`, `file_exists`.
 - `read`: `contains`, `not_contains`, `matches`, `file_exists`.
+- `logs`: `contains`, `not_contains`, `matches`.
 
 `write` and `edit` steps have no output, so `contains` and `matches` never apply to them. To check what you wrote, add a `read` step after it, for example `{"do": "read", "path": "index.html", "expect": {"contains": ["restartBtn", "collideBricks"]}}`.
 
