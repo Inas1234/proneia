@@ -122,8 +122,9 @@ The live region under it, while a chain runs:
 
 Committed once, at launch, before the first prompt and before any notice.
 The CLI sends the model, cwd, branch and last session first, in print mode
-too, so every mode shows real model names; in print mode the card itself
-comes with `SessionStarted`, as before. A faint rounded frame titled
+too, so every mode shows real model names; in print mode the welcome
+comes with `SessionStarted`, as before. Plain and print mode, whose width
+is a guess, always get the compact three-line header. A faint rounded frame titled
 `▲ prometheus <version>`. The left column says what Prometheus does, then `model`
 (display name, route, auth kind), `cwd` (home-shortened, with the git
 branch in steel) and `chain` ("up to N steps per model call"). From 80
@@ -328,7 +329,10 @@ Each summary line starts with the spine's `╰`.
   choices are `y` Run it, `a` Run it, and switch to auto, and `n` Don't run
   it; in `auto` (where only irreversible steps ask) just `y` and `n`. The
   keys answer directly, Up/Down and Enter work too, and Esc declines. The
-  chosen key glows for a moment.
+  chosen key glows for a moment. Enter and letter keys are ignored for
+  400 ms after the frame (or the bypass confirm) opens, so an Enter meant
+  for the input box cannot answer it, and keys that arrive in a burst (a
+  paste) never answer a picker, the bypass confirm or an approval.
 
 ## Permission modes
 
@@ -343,7 +347,10 @@ next chain is checked, so a switch applies from the next chain on.
 | `bypass` | `autonomous` | nothing | Never asks, even for steps that cannot be undone. |
 
 * **Shift+Tab** cycles ask → auto → bypass → ask. **`/mode`** opens a picker
-  of the three with their descriptions; `/mode auto` switches directly.
+  of the three with their descriptions; `/mode auto` switches directly. In
+  plain mode, which cannot draw a picker, `/mode` prints the modes as
+  notices with the current one marked, and `/mode ask` prints "mode ask:
+  <description>".
   After a switch, status row 2 shows the new mode's description for about
   3 s.
 * **Answering `a`** to an approval in `ask` runs the chain and moves the
