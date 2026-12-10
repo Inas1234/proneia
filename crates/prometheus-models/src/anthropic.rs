@@ -17,6 +17,15 @@
 //!   so both are cached) and a rolling breakpoint on the last message.
 //! * Usage includes cache reads and writes; cost comes from [`price_for`],
 //!   overridable with the `price_*` fields of the provider config.
+//! * Web search: on current models against the Anthropic API, the request
+//!   also carries the server-side `web_search` tool (the basic version on
+//!   subscription tokens, see [`WEB_SEARCH_TOOL_BASIC`]), so the model can look
+//!   things up within the call before it writes the chain. Its
+//!   `server_tool_use` / `web_search_tool_result` blocks are replayed like
+//!   the rest of the reply; a `pause_turn` (the server's search loop hit its
+//!   limit) is resumed by sending the paused reply back. Searches are costed
+//!   at [`WEB_SEARCH_USD`] each. `web_search = false` in the provider config
+//!   turns it off.
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -42,6 +51,19 @@ const CC_VERSION: &str = "2.1.322";
 const OAUTH_BETAS: [&str; 2] = ["claude-code-20250219", "oauth-2025-04-20"];
 /// Server-side refusal fallback (`fallbacks: "default"`).
 const FALLBACK_BETA: &str = "server-side-fallback-2026-07-01";
+/// The server-side web search tool, with dynamic filtering (the server runs
+/// code to filter results before they reach the model).
+const WEB_SEARCH_TOOL: &str = "web_search_20260318";
+/// The basic version, for subscription (OAuth) tokens: there the filtering
+/// code is refused ("no more code_execution tool calls remaining"), so the
+/// newer tool never returns results.
+const WEB_SEARCH_TOOL_BASIC: &str = "web_search_20250305";
+/// Searches the server may run in one call.
+const WEB_SEARCH_MAX_USES: u32 = 8;
+/// API price of one web search ($10 per 1,000).
+pub const WEB_SEARCH_USD: f64 = 0.01;
+/// `pause_turn` resumes per call before giving up.
+const MAX_RESUMES: usize = 5;
 
 pub fn build(model: &str, cfg: &ProviderConfig) -> anyhow::Result<Arc<dyn ModelAdapter>> {
     let key = crate::auth::resolve_api_key("anthropic", cfg);
@@ -207,6 +229,11 @@ fn supports_adaptive_thinking(model: &str) -> bool {
     .any(|p| model.contains(p))
 }
 
+/// Models that take the current server-side web search tool.
+fn supports_web_search(model: &str) -> bool {
+    supports_adaptive_thinking(model)
+}
+
 fn supports_refusal_fallback(model: &str) -> bool {
     model == "claude-opus-5"
         || [
@@ -240,6 +267,8 @@ pub struct AnthropicAdapter {
     prices: Option<Prices>,
     context_window: u32,
     thinking: ThinkingEffort,
+    /// Offer the server-side `web_search` tool.
+    web_search: bool,
     client: reqwest::Client,
     state: Mutex<ReplayState>,
 }
@@ -262,6 +291,13 @@ impl AnthropicAdapter {
         let client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(30))
             .build()?;
+        // On by default only against Anthropic itself: a proxy or another
+        // server speaking this API may not have the tool.
+        let official = cfg
+            .base_url
+            .as_deref()
+            .is_none_or(|u| u.trim_end_matches('/') == DEFAULT_BASE_URL);
+        let web_search = supports_web_search(&model) && cfg.web_search.unwrap_or(official);
         Ok(Self {
             base_url: cfg
                 .base_url
@@ -277,6 +313,7 @@ impl AnthropicAdapter {
                 .context_window
                 .unwrap_or_else(|| default_context_window(&model)),
             thinking: cfg.thinking.unwrap_or_default(),
+            web_search,
             client,
             state: Mutex::new(ReplayState::default()),
             model,
@@ -330,6 +367,13 @@ impl AnthropicAdapter {
             }],
             "tool_choice": {"type": "auto"},
         });
+        if self.web_search && !req.chain_schema.is_null() {
+            body["tools"].as_array_mut().expect("tools").push(json!({
+                "type": if self.oauth { WEB_SEARCH_TOOL_BASIC } else { WEB_SEARCH_TOOL },
+                "name": "web_search",
+                "max_uses": WEB_SEARCH_MAX_USES,
+            }));
+        }
         if req.chain_schema.is_null() {
             // A plain-text side call (e.g. parallel generation): no tool.
             if let Some(o) = body.as_object_mut() {
@@ -473,22 +517,63 @@ impl ModelAdapter for AnthropicAdapter {
         if supports_adaptive_thinking(&self.model) { 128_000 } else { 16_000 }
     }
 
+    fn web_search(&self) -> bool {
+        self.web_search
+    }
+
     async fn complete(
         &self,
         req: ModelRequest<'_>,
         sink: &dyn StreamSink,
     ) -> Result<ModelResponse, ModelError> {
-        let body = self.request_body(&req, false);
-        let out = match self.send(&body, sink).await {
+        let mut body = self.request_body(&req, false);
+        let mut out = match self.send(&body, sink).await {
             Err(ModelError::Other(msg)) if is_thinking_binding_error(&msg) => {
                 tracing::warn!("replayed thinking was rejected; retrying without it: {msg}");
-                let body = self.request_body(&req, true);
+                body = self.request_body(&req, true);
                 self.send(&body, sink).await?
             }
             other => other?,
         };
+        // The server's tool loop (web search) paused: send the reply so far
+        // back as the last assistant message, unchanged, and it carries on.
         let mut usage = out.usage.clone();
-        usage.cost_usd = self.prices.map(|p| p.cost(&usage));
+        let mut searches = out.searches;
+        let mut paused: Vec<Value> = Vec::new();
+        let mut resumes = 0;
+        while out.stop_reason.as_deref() == Some("pause_turn") {
+            if resumes == MAX_RESUMES {
+                return Err(ModelError::BadResponse(format!(
+                    "the reply was still paused after {MAX_RESUMES} resumes of its web searches"
+                )));
+            }
+            resumes += 1;
+            paused.append(&mut out.raw);
+            let mut resumed = body.clone();
+            resumed["messages"]
+                .as_array_mut()
+                .expect("messages")
+                .push(json!({"role": "assistant", "content": paused}));
+            out = self.send(&resumed, sink).await?;
+            add_usage(&mut usage, &out.usage);
+            searches += out.searches;
+        }
+        if !paused.is_empty() {
+            paused.append(&mut out.raw);
+            out.raw = paused;
+        }
+        out.output = match out.output {
+            ModelOutput::Text { text } if text.trim().is_empty() => {
+                return Err(ModelError::BadResponse(format!(
+                    "empty response (stop_reason: {:?})",
+                    out.stop_reason
+                )));
+            }
+            o => o,
+        };
+        usage.cost_usd = self
+            .prices
+            .map(|p| p.cost(&usage) + searches as f64 * WEB_SEARCH_USD);
         let key = match &out.output {
             ModelOutput::ToolCall { call_id, .. } => call_id.clone(),
             ModelOutput::Text { text } => text_key(text),
@@ -773,7 +858,11 @@ enum Block {
         json: String,
         start: Value,
     },
-    /// Anything else (redacted thinking, fallback markers, ...), kept as sent.
+    /// A server-side tool call (`web_search`, the code that filters its
+    /// results): kept as sent, with its input assembled from the deltas.
+    ServerTool { start: Value, json: String },
+    /// Anything else (redacted thinking, search results, fallback markers,
+    /// ...), kept as sent.
     Raw(Value),
 }
 
@@ -784,6 +873,8 @@ struct StreamAccumulator {
     /// first one, the one `finish` uses.
     streaming_call: Option<u64>,
     usage: Usage,
+    /// Server-side web searches run, from `usage.server_tool_use`.
+    searches: u64,
     stop_reason: Option<String>,
     done: bool,
 }
@@ -795,6 +886,8 @@ struct StreamOutcome {
     stop_reason: Option<String>,
     /// The reply's content blocks, for replay.
     raw: Vec<Value>,
+    /// Server-side web searches run.
+    searches: u64,
 }
 
 impl StreamAccumulator {
@@ -814,6 +907,9 @@ impl StreamAccumulator {
             &mut self.usage.cache_write_tokens,
         );
         set("output_tokens", &mut self.usage.output_tokens);
+        if let Some(n) = u["server_tool_use"]["web_search_requests"].as_u64() {
+            self.searches = n;
+        }
     }
 
     fn handle(&mut self, event: &str, data: &str, sink: &dyn StreamSink) -> Result<(), ModelError> {
@@ -839,6 +935,10 @@ impl StreamAccumulator {
                         name: b["name"].as_str().unwrap_or("").to_string(),
                         json: String::new(),
                         start: b.get("input").cloned().unwrap_or_else(|| json!({})),
+                    },
+                    "server_tool_use" => Block::ServerTool {
+                        start: b.clone(),
+                        json: String::new(),
                     },
                     _ => Block::Raw(b.clone()),
                 };
@@ -876,7 +976,22 @@ impl StreamAccumulator {
                             sink.tool_input_delta(s);
                         }
                     }
+                    ("input_json_delta", Block::ServerTool { json, .. }) => {
+                        json.push_str(d["partial_json"].as_str().unwrap_or(""));
+                    }
                     _ => {}
+                }
+            }
+            "content_block_stop" => {
+                // Show each web search as it is made.
+                if let Some(Block::ServerTool { start, json }) =
+                    v["index"].as_u64().and_then(|i| self.blocks.get(&i))
+                    && start["name"] == "web_search"
+                {
+                    let input = server_input(start, json);
+                    if let Some(q) = input["query"].as_str() {
+                        sink.thinking_delta(&format!("\n[web search: {q}]\n"));
+                    }
                 }
             }
             "message_delta" => {
@@ -952,10 +1067,15 @@ impl StreamAccumulator {
                         call = Some((id, input));
                     }
                 }
+                Block::ServerTool { mut start, json } => {
+                    start["input"] = server_input(&start, &json);
+                    raw.push(start);
+                }
                 Block::Raw(v) => raw.push(v),
             }
         }
         let refused = stop.as_deref() == Some("refusal");
+        let paused = stop.as_deref() == Some("pause_turn");
         let output = match call {
             Some((id, input)) if !refused => {
                 if stop.as_deref() == Some("max_tokens") {
@@ -975,7 +1095,7 @@ impl StreamAccumulator {
             }
             _ => {
                 let text = texts.join("");
-                if text.trim().is_empty() {
+                if text.trim().is_empty() && !paused {
                     if refused {
                         ModelOutput::Text {
                             text: "[the model declined this request]".into(),
@@ -995,8 +1115,26 @@ impl StreamAccumulator {
             usage: self.usage,
             stop_reason: stop,
             raw,
+            searches: self.searches,
         })
     }
+}
+
+/// A server tool call's input: the streamed JSON, else what the start event
+/// carried.
+fn server_input(start: &Value, json: &str) -> Value {
+    if json.trim().is_empty() {
+        start.get("input").cloned().unwrap_or_else(|| json!({}))
+    } else {
+        serde_json::from_str(json).unwrap_or_else(|_| start.get("input").cloned().unwrap_or_else(|| json!({})))
+    }
+}
+
+fn add_usage(total: &mut Usage, u: &Usage) {
+    total.input_tokens += u.input_tokens;
+    total.cached_input_tokens += u.cached_input_tokens;
+    total.cache_write_tokens += u.cache_write_tokens;
+    total.output_tokens += u.output_tokens;
 }
 
 // ---------------------------------------------------------------------------
@@ -1653,5 +1791,188 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
             .await
             .unwrap_err();
         assert!(matches!(e, ModelError::Auth(m) if m.contains("ANTHROPIC_API_KEY")));
+    }
+
+    /// SSE text for a list of event objects.
+    fn sse(events: &[Value]) -> String {
+        events
+            .iter()
+            .map(|e| format!("event: {}\ndata: {e}\n\n", e["type"].as_str().unwrap()))
+            .collect()
+    }
+
+    /// A reply that searches the web: a `web_search` call with streamed
+    /// input, its result, and then either a pause or text + `run_chain`.
+    fn search_reply(query: &str, srv: &str, then_chain: Option<&str>, searches: u64) -> String {
+        let mut ev = vec![
+            json!({"type": "message_start", "message": {"usage": {"input_tokens": 100, "output_tokens": 1}}}),
+            json!({"type": "content_block_start", "index": 0, "content_block":
+                {"type": "server_tool_use", "id": srv, "name": "web_search", "input": {}}}),
+            json!({"type": "content_block_delta", "index": 0, "delta":
+                {"type": "input_json_delta", "partial_json": "{\"query\": "}}),
+            json!({"type": "content_block_delta", "index": 0, "delta":
+                {"type": "input_json_delta", "partial_json": format!("\"{query}\"}}")}}),
+            json!({"type": "content_block_stop", "index": 0}),
+            json!({"type": "content_block_start", "index": 1, "content_block":
+                {"type": "web_search_tool_result", "tool_use_id": srv, "content": [
+                    {"type": "web_search_result", "url": "https://docs.rs/x", "title": "x", "encrypted_content": "ENC"}]}}),
+            json!({"type": "content_block_stop", "index": 1}),
+        ];
+        let stop = match then_chain {
+            Some(id) => {
+                ev.push(json!({"type": "content_block_start", "index": 2, "content_block": {"type": "text", "text": ""}}));
+                ev.push(json!({"type": "content_block_delta", "index": 2, "delta": {"type": "text_delta", "text": "x 2.0 is current."}}));
+                ev.push(json!({"type": "content_block_start", "index": 3, "content_block":
+                    {"type": "tool_use", "id": id, "name": "run_chain", "input": {}}}));
+                ev.push(json!({"type": "content_block_delta", "index": 3, "delta": {"type": "input_json_delta",
+                    "partial_json": "{\"steps\": [{\"id\": \"s1\", \"do\": \"read\", \"path\": \"Cargo.toml\"}]}"}}));
+                ev.push(json!({"type": "content_block_stop", "index": 3}));
+                "tool_use"
+            }
+            None => "pause_turn",
+        };
+        ev.push(json!({"type": "message_delta", "delta": {"stop_reason": stop},
+            "usage": {"output_tokens": 50, "server_tool_use": {"web_search_requests": searches}}}));
+        ev.push(json!({"type": "message_stop"}));
+        sse(&ev)
+    }
+
+    #[test]
+    fn web_search_is_offered_on_current_models_against_anthropic() {
+        let schema = chain_schema(&[]);
+        let log = vec![Message::user("hi")];
+        let req = ModelRequest { system: "", log: &log, chain_schema: &schema, max_output_tokens: 1000 };
+        let tools = |a: &AnthropicAdapter| a.request_body(&req, false)["tools"].clone();
+
+        let a = adapter("opus", &ProviderConfig::default());
+        assert!(a.web_search());
+        assert_eq!(
+            tools(&a)[1],
+            json!({"type": "web_search_20260318", "name": "web_search", "max_uses": 8})
+        );
+        assert_eq!(tools(&a)[0]["name"], "run_chain", "run_chain stays first");
+
+        let off = ProviderConfig { web_search: Some(false), ..Default::default() };
+        assert!(!adapter("opus", &off).web_search());
+        assert_eq!(tools(&adapter("opus", &off)).as_array().unwrap().len(), 1);
+
+        assert!(!adapter("claude-haiku-4-5", &ProviderConfig::default()).web_search(), "older model");
+
+        // Another server speaking this API: off unless asked for.
+        let proxy = ProviderConfig { base_url: Some("http://localhost:4000".into()), ..Default::default() };
+        assert!(!adapter("opus", &proxy).web_search());
+        let proxy_on = ProviderConfig { web_search: Some(true), ..proxy };
+        assert!(adapter("opus", &proxy_on).web_search());
+
+        // Subscription tokens get the basic version.
+        let mut sub = adapter("opus", &ProviderConfig::default());
+        sub.oauth = true;
+        assert_eq!(tools(&sub)[1]["type"], "web_search_20250305");
+
+        // A plain-text side call gets no tools at all.
+        let null = Value::Null;
+        let side = ModelRequest { chain_schema: &null, ..req };
+        assert!(a.request_body(&side, false).get("tools").is_none());
+    }
+
+    #[test]
+    fn search_blocks_are_kept_for_replay_and_counted() {
+        for chunk in [3, 4096] {
+            let sink = Rec::default();
+            let out = parse_all(&search_reply("x crate latest", "srvtoolu_1", Some("toolu_9"), 2), chunk, &sink).unwrap();
+            assert!(matches!(&out.output, ModelOutput::ToolCall { call_id, .. } if call_id == "toolu_9"));
+            assert_eq!(out.searches, 2);
+            assert_eq!(
+                out.raw[0],
+                json!({"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {"query": "x crate latest"}})
+            );
+            assert_eq!(out.raw[1]["type"], "web_search_tool_result");
+            assert_eq!(out.raw[1]["content"][0]["encrypted_content"], "ENC");
+            assert_eq!(out.raw.len(), 4);
+            assert!(sink.1.lock().unwrap().contains("[web search: x crate latest]"));
+
+            // Replayed as sent, ahead of the run_chain call.
+            let input = json!({"steps": [{"id": "s1", "do": "read", "path": "Cargo.toml"}]});
+            let log = vec![Message::user("update x"), call(Some("toolu_9"), input), result(Some("toolu_9"), "ok", false)];
+            let raw = HashMap::from([("toolu_9".to_string(), out.raw.clone())]);
+            let msgs = convert_log(&log, &raw);
+            let content = msgs[1]["content"].as_array().unwrap();
+            let kinds: Vec<_> = content.iter().map(|b| b["type"].as_str().unwrap()).collect();
+            assert_eq!(kinds, ["server_tool_use", "web_search_tool_result", "text", "tool_use"]);
+            assert_eq!(msgs[2]["content"][0]["tool_use_id"], "toolu_9");
+        }
+    }
+
+    /// A paused search loop is resumed by sending the paused reply back, and
+    /// the whole reply (both parts) is what gets replayed and costed.
+    #[tokio::test]
+    async fn pause_turn_is_resumed_with_the_paused_reply() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let replies = [
+            search_reply("first", "srvtoolu_1", None, 1),
+            search_reply("second", "srvtoolu_2", Some("toolu_5"), 1),
+        ];
+        let server = tokio::spawn(async move {
+            let mut bodies = Vec::new();
+            for reply in replies {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 8192];
+                let (head_end, len) = loop {
+                    let n = sock.read(&mut tmp).await.unwrap();
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..i]).to_lowercase();
+                        let len = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                            .unwrap_or(0);
+                        break (i + 4, len);
+                    }
+                };
+                while buf.len() < head_end + len {
+                    let n = sock.read(&mut tmp).await.unwrap();
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                bodies.push(serde_json::from_slice::<Value>(&buf[head_end..head_end + len]).unwrap());
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                sock.write_all(resp.as_bytes()).await.unwrap();
+                sock.shutdown().await.unwrap();
+            }
+            bodies
+        });
+        let cfg = ProviderConfig { base_url: Some(format!("http://{addr}")), web_search: Some(true), ..Default::default() };
+        let a = adapter("claude-opus-5-5", &cfg);
+        let schema = chain_schema(&[]);
+        let log = vec![Message::user("use the latest x")];
+        let resp = a
+            .complete(ModelRequest { system: "SYS", log: &log, chain_schema: &schema, max_output_tokens: 1000 }, &NullSink)
+            .await
+            .unwrap();
+        let bodies = server.await.unwrap();
+        assert!(matches!(&resp.output, ModelOutput::ToolCall { call_id, .. } if call_id == "toolu_5"));
+
+        // The second request ends with the paused reply, unchanged.
+        let msgs = bodies[1]["messages"].as_array().unwrap();
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[1]["role"], "assistant");
+        assert_eq!(msgs[1]["content"][0]["input"], json!({"query": "first"}));
+        assert_eq!(msgs[1]["content"][1]["type"], "web_search_tool_result");
+        assert_eq!(bodies[0]["messages"].as_array().unwrap()[..], msgs[..1]);
+
+        // Usage adds up both calls; two searches at $0.01.
+        assert_eq!((resp.usage.input_tokens, resp.usage.output_tokens), (200, 100));
+        let tokens = (200.0 * 4.0 + 100.0 * 20.0) / 1e6;
+        assert!((resp.usage.cost_usd.unwrap() - (tokens + 2.0 * WEB_SEARCH_USD)).abs() < 1e-12);
+
+        // Replay holds both parts, in order.
+        let raw = &a.state.lock().unwrap().raw["toolu_5"];
+        let ids: Vec<_> = raw.iter().filter(|b| b["type"] == "server_tool_use").map(|b| b["id"].clone()).collect();
+        assert_eq!(ids, [json!("srvtoolu_1"), json!("srvtoolu_2")]);
+        assert_eq!(raw.last().unwrap()["name"], "run_chain");
     }
 }

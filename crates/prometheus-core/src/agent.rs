@@ -267,7 +267,7 @@ impl AgentBuilder {
         let stored = store.as_ref().and_then(|s| s.load(&model_id));
         let chain_len =
             ChainLength::new(&self.config.chain, self.options.baseline, stored.as_ref());
-        let tools: Vec<_> = self.extensions.iter().flat_map(|e| e.tools()).collect();
+        let tools = offered_tools(&self.extensions, self.model.web_search());
         let schema = chain_schema(&tools);
         let session_id = self
             .session_id
@@ -506,7 +506,8 @@ impl Agent {
     }
 
     fn render_prompt(&self, instructions: &[Instructions]) -> String {
-        let tools: Vec<_> = self.extensions.iter().flat_map(|e| e.tools()).collect();
+        let native_web_search = self.model.web_search();
+        let tools = offered_tools(&self.extensions, native_web_search);
         let predicates: Vec<_> = self
             .extensions
             .iter()
@@ -538,6 +539,7 @@ impl Agent {
             repo_map: map.as_deref(),
             notes: notes.as_deref(),
             instructions,
+            native_web_search,
         })
     }
 
@@ -1797,5 +1799,56 @@ impl StreamSink for StreamEvents<'_, '_> {
         self.0.emit(Event::ModelThinkingDelta {
             text: text.to_string(),
         });
+    }
+}
+
+/// The extension steps the model is offered. A model that searches the web
+/// itself is not offered the built-in `search` step (from the `web`
+/// extension) as well; a plugin's own `search` stays.
+fn offered_tools(extensions: &[Arc<dyn Extension>], native_web_search: bool) -> Vec<prometheus_protocol::ToolSpec> {
+    extensions
+        .iter()
+        .flat_map(|e| {
+            let builtin_web = e.name() == "web";
+            e.tools()
+                .into_iter()
+                .filter(move |t| !(native_web_search && builtin_web && t.name == "search"))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod offered_tools_tests {
+    use super::*;
+    use prometheus_protocol::{SideEffect, ToolSpec};
+
+    struct Ext(&'static str, &'static [&'static str]);
+    #[async_trait::async_trait]
+    impl Extension for Ext {
+        fn name(&self) -> &str {
+            self.0
+        }
+        fn tools(&self) -> Vec<ToolSpec> {
+            self.1
+                .iter()
+                .map(|n| ToolSpec {
+                    name: (*n).into(),
+                    description: "d".into(),
+                    args_schema: Value::Null,
+                    side_effect: SideEffect::ReadOnly,
+                    observe: true,
+                })
+                .collect()
+        }
+    }
+
+    #[test]
+    fn native_search_hides_only_the_builtin_search_step() {
+        let exts: Vec<Arc<dyn Extension>> = vec![Arc::new(Ext("web", &["fetch", "search"]))];
+        let names = |native| offered_tools(&exts, native).into_iter().map(|t| t.name).collect::<Vec<_>>();
+        assert_eq!(names(false), ["fetch", "search"]);
+        assert_eq!(names(true), ["fetch"]);
+        let plugin: Vec<Arc<dyn Extension>> = vec![Arc::new(Ext("mine", &["search"]))];
+        assert_eq!(offered_tools(&plugin, true).len(), 1, "a plugin's search stays");
     }
 }

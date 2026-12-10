@@ -35,6 +35,8 @@ pub struct PromptInputs<'a> {
     pub notes: Option<&'a str>,
     /// `AGENTS.md` / `CLAUDE.md`, user-level first; empty for none.
     pub instructions: &'a [Instructions],
+    /// The model has its own web search tool (server-side, within a call).
+    pub native_web_search: bool,
 }
 
 pub fn render_system_prompt(p: &PromptInputs<'_>) -> String {
@@ -45,7 +47,7 @@ pub fn render_system_prompt(p: &PromptInputs<'_>) -> String {
         ("{{chain_cap}}", p.chain_cap.to_string()),
         ("{{final_checks}}", final_checks(&p.config.final_checks)),
         ("{{delivery}}", delivery(p.tier, p.chain_cap)),
-        ("{{tools_section}}", tools_section(p.tools)),
+        ("{{tools_section}}", tools_section(p.tools, p.native_web_search)),
         ("{{predicates_section}}", predicates_section(p.predicates)),
         (
             "{{notes_section}}",
@@ -156,7 +158,7 @@ fn side_effect_text(s: SideEffect) -> &'static str {
     }
 }
 
-fn tools_section(tools: &[ToolSpec]) -> String {
+fn tools_section(tools: &[ToolSpec], native_web_search: bool) -> String {
     let mut out = String::new();
     for t in tools {
         let fields = schema_fields(&t.args_schema);
@@ -180,24 +182,36 @@ fn tools_section(tools: &[ToolSpec]) -> String {
         ));
     }
     if tools.is_empty() {
+        out.push_str(&web_guidance(tools, native_web_search));
         return out;
     }
     out.push_str("\nExtension steps:\n");
     for t in tools {
         out.push_str(&format!("- `{}`: {}\n", t.name, one_line(&t.description)));
     }
-    out.push_str(&web_guidance(tools));
+    out.push_str(&web_guidance(tools, native_web_search));
     out
 }
 
-/// How to use the built-in web steps (`prometheus-web`), when offered.
-fn web_guidance(tools: &[ToolSpec]) -> String {
+/// How to use the built-in web steps (`prometheus-web`) and the model's own
+/// web search, when offered.
+fn web_guidance(tools: &[ToolSpec], native_web_search: bool) -> String {
     let has = |name: &str| tools.iter().any(|t| t.name == name);
     let (fetch, search) = (has("fetch"), has("search"));
-    if !fetch && !search {
+    if !fetch && !search && !native_web_search {
         return String::new();
     }
     let mut out = String::from("\nWeb access:\n");
+    if native_web_search {
+        out.push_str(
+            "- You have a `web_search` tool of your own, next to `run_chain`. Use it in this same reply, before \
+             you write the chain, when the task needs facts you do not have: current versions, API details, \
+             error messages, documentation. Its results come back to you right away, so the chain can use \
+             them without ending early. Prefer official sources: the project's own documentation and \
+             repository, the language or package registry docs, release notes and changelogs, over blogs, \
+             forums and copies. Do not search for what the workspace already tells you.\n",
+        );
+    }
     if search {
         out.push_str(
             "- To look something up, `search` first, then `fetch` the best result. Prefer official sources: \
@@ -213,10 +227,12 @@ fn web_guidance(tools: &[ToolSpec]) -> String {
              pages and APIs.\n",
         );
     }
-    out.push_str(
-        "- Web steps change nothing, but you see their output only when the chain ends. End the chain after \
-         them when the next steps depend on what they find.\n",
-    );
+    if fetch || search {
+        out.push_str(
+            "- Web steps change nothing, but you see their output only when the chain ends. End the chain after \
+             them when the next steps depend on what they find.\n",
+        );
+    }
     out
 }
 
@@ -540,6 +556,7 @@ mod tests {
             repo_map: None,
             notes: None,
             instructions: &[],
+            native_web_search: false,
         }
     }
 
@@ -711,6 +728,20 @@ mod tests {
         assert!(both.contains("Prefer official sources"));
         let fetch_only = render(&[spec("fetch")]);
         assert!(fetch_only.contains("Web access:") && !fetch_only.contains("`search` first"));
+
+        // The model's own search: guidance even with no web steps at all.
+        let native = |tools: &[ToolSpec]| {
+            render_system_prompt(&PromptInputs {
+                tools,
+                native_web_search: true,
+                ..inputs(ws.path(), &config, Tier::Tool, 8)
+            })
+        };
+        let alone = native(&[]);
+        assert!(alone.contains("\nWeb access:\n- You have a `web_search` tool of your own"), "{alone}");
+        assert!(!alone.contains("Web steps change nothing"));
+        let with_fetch = native(&[spec("fetch")]);
+        assert!(with_fetch.contains("`web_search` tool of your own") && with_fetch.contains("`fetch` returns a page"));
     }
 
     #[test]

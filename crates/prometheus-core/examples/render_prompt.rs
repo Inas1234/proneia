@@ -42,6 +42,7 @@ fn main() -> anyhow::Result<()> {
             repo_map: map.as_deref(),
             notes: notes.as_deref(),
             instructions: &instructions,
+            native_web_search: false,
         })
     );
     Ok(())

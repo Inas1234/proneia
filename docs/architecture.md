@@ -91,6 +91,10 @@ prometheus-plugin     PluginHost: spawns plugins, JSON-RPC over stdio, wraps eac
 prometheus-web        built-in `fetch` (URL -> readable markdown, full text saved under logs/web/)
                       and `search` (Brave Search / Tavily / SearXNG API the user configured),
                       offered as a read-only Extension; `[web]` in config.toml, keys from env vars
+                      Claude models on the Anthropic API (anthropic, claude-oauth) search on
+                      their own instead: the adapter adds the server-side `web_search` tool and
+                      the `search` step is not offered; `[web] search = "<provider>"|"off"`
+                      turns that off, as does `web_search = false` on the provider
 prometheus-browser    ScreenshotTool: the `screenshot` step, an in-process Extension. Starts a
                       headless Chrome/Chromium/Edge/Brave per shot and drives it over CDP
                       (WebSocket): waits for load + quiet network, captures, reports console

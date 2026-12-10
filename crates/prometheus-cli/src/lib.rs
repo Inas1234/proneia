@@ -177,7 +177,25 @@ fn settings(cli: &Cli, workspace: &Path) -> Result<Settings> {
     if cli.baseline {
         s.agent.baseline = true;
     }
+    apply_native_search(&mut s);
     Ok(s)
+}
+
+/// `[web]` decides about Claude's own web search too: `search = "off"`, a
+/// named search provider or `enabled = false` turns it off on every
+/// Claude API provider, unless a provider sets `web_search` itself.
+fn apply_native_search(s: &mut Settings) {
+    if s.agent.web.native_search() {
+        return;
+    }
+    for name in ["anthropic", "claude-oauth"] {
+        s.config.providers.entry(name.to_string()).or_default();
+    }
+    for cfg in s.config.providers.values_mut() {
+        if matches!(cfg.kind.as_deref(), None | Some("anthropic" | "claude-oauth")) {
+            cfg.web_search.get_or_insert(false);
+        }
+    }
 }
 
 /// Where the last model used is kept: `~/.prometheus/last_model`.
@@ -1240,6 +1258,41 @@ mod tests {
         s.config.model = model.to_string();
         s.agent.generate = true;
         s
+    }
+
+    #[test]
+    fn web_settings_decide_claudes_own_search() {
+        let web_search = |s: &Settings, p: &str| s.config.providers.get(p).and_then(|c| c.web_search);
+        // Unset or `claude`: left to the adapter (on for Claude models).
+        for search in [None, Some("claude")] {
+            let mut s = settings_for("claude-oauth:opus");
+            s.agent.web.search = search.map(str::to_string);
+            apply_native_search(&mut s);
+            assert_eq!(web_search(&s, "claude-oauth"), None);
+        }
+        // A named provider, `off` or no web at all: off everywhere Claude.
+        for (search, enabled) in [(Some("brave"), true), (Some("off"), true), (None, false)] {
+            let mut s = settings_for("claude-oauth:opus");
+            s.agent.web.search = search.map(str::to_string);
+            s.agent.web.enabled = enabled;
+            s.config.providers.insert(
+                "work".into(),
+                prometheus_protocol::config::ProviderConfig { kind: Some("anthropic".into()), ..Default::default() },
+            );
+            apply_native_search(&mut s);
+            for p in ["anthropic", "claude-oauth", "work"] {
+                assert_eq!(web_search(&s, p), Some(false), "{p} with {search:?}");
+            }
+        }
+        // A provider's own setting wins.
+        let mut s = settings_for("anthropic:opus");
+        s.agent.web.search = Some("brave".into());
+        s.config.providers.insert(
+            "anthropic".into(),
+            prometheus_protocol::config::ProviderConfig { web_search: Some(true), ..Default::default() },
+        );
+        apply_native_search(&mut s);
+        assert_eq!(web_search(&s, "anthropic"), Some(true));
     }
 
     #[test]

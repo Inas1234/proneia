@@ -118,6 +118,9 @@ pub fn resolve(
         .provider
         .as_deref()
         .map(|p| p.trim().to_ascii_lowercase())
+        // `claude`: the model's own search where it has one; for the step,
+        // the same as unset.
+        .filter(|p| !matches!(p.as_str(), "claude" | "native" | "auto"))
     {
         Some(p) if p == "off" || p == "none" => {
             Err("web search is turned off ([web] search = \"off\")".into())
@@ -129,7 +132,7 @@ pub fn resolve(
             None => Err("web search is set to SearXNG but [web] searxng_url is not set".into()),
         },
         Some(p) => Err(format!(
-            "unknown search provider `{p}` in [web] search; use brave, tavily or searxng"
+            "unknown search provider `{p}` in [web] search; use claude, brave, tavily, searxng or off"
         )),
         None => {
             if let Some(u) = &opts.searxng_url {

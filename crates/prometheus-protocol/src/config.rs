@@ -76,6 +76,9 @@ pub struct ProviderConfig {
     /// OpenAI-compatible server, and a note with the saved path is sent
     /// instead.
     pub images: Option<bool>,
+    /// Let the model search the web itself where the API has a server-side
+    /// search tool (Claude). `None` means yes where available.
+    pub web_search: Option<bool>,
 }
 
 /// How much extended thinking to ask the model for.

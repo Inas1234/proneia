@@ -26,7 +26,8 @@ use toml::{Table, Value};
 ///
 /// [web]                  # the built-in `fetch` and `search` steps
 /// enabled = true
-/// search = "brave"       # brave | tavily | searxng | off; default: whichever key is set
+/// search = "claude"      # claude | brave | tavily | searxng | off; default: claude's own
+///                        # web search on Claude models, else whichever key is set
 /// api_key_env = "MY_KEY" # default BRAVE_API_KEY / TAVILY_API_KEY
 /// searxng_url = "http://localhost:8888"
 /// timeout_secs = 30
@@ -62,8 +63,10 @@ pub struct AgentOptions {
 pub struct WebOptions {
     /// Offer `fetch` and `search` at all.
     pub enabled: bool,
-    /// `brave`, `tavily`, `searxng` or `off`. Unset: SearXNG when
-    /// `searxng_url` is set, else Brave or Tavily by which key is set.
+    /// `claude`, `brave`, `tavily`, `searxng` or `off`. Unset (or `claude`):
+    /// Claude models search on their own; the `search` step uses SearXNG
+    /// when `searxng_url` is set, else Brave or Tavily by which key is set.
+    /// Naming a provider or `off` turns Claude's own search off.
     pub search: Option<String>,
     /// Env var holding the search API key.
     pub api_key_env: Option<String>,
@@ -72,6 +75,18 @@ pub struct WebOptions {
     pub timeout_secs: u64,
     /// Response bytes read at most, in KiB.
     pub max_kb: u64,
+}
+
+impl WebOptions {
+    /// Whether models may use their own server-side web search.
+    pub fn native_search(&self) -> bool {
+        self.enabled
+            && self
+                .search
+                .as_deref()
+                .map(|p| p.trim().to_ascii_lowercase())
+                .is_none_or(|p| matches!(p.as_str(), "claude" | "native" | "auto"))
+    }
 }
 
 impl Default for WebOptions {

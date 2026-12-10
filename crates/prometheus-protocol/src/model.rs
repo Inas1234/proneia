@@ -204,6 +204,11 @@ pub trait ModelAdapter: Send + Sync {
     fn max_output_tokens(&self) -> u32 {
         self.default_output_tokens()
     }
+    /// The model can search the web on its own during a call (a server-side
+    /// tool), so a separate `search` step is not needed.
+    fn web_search(&self) -> bool {
+        false
+    }
     async fn complete(&self, req: ModelRequest<'_>, sink: &dyn StreamSink) -> Result<ModelResponse, ModelError>;
 }
 
