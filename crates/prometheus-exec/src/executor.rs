@@ -110,12 +110,23 @@ impl Executor {
         }
     }
 
-    /// Tell the UI where an edit step's `find` text sits, matching it the
-    /// way `edit` does (including its CRLF tolerance). Silent when the file
-    /// or the text cannot be found.
-    fn locate_edit(&self, step: &Step, cx: &RunContext<'_>) {
-        let Action::Edit { path, find, .. } = &step.action else {
-            return;
+    /// Tell the UI where a step lands: for an edit, the line its `find`
+    /// text starts on, matched the way `edit` does (including its CRLF
+    /// tolerance), silent when the file or the text cannot be found; for a
+    /// write, whether the target exists. Called before approval and again
+    /// right before the step runs, as earlier steps may have moved things.
+    fn locate(&self, step: &Step, cx: &RunContext<'_>) {
+        let (path, find) = match &step.action {
+            Action::Edit { path, find, .. } => (path, find),
+            Action::Write { path, .. } => {
+                cx.events.emit(Event::WriteLocated {
+                    chain_id: cx.chain_id.to_owned(),
+                    step_id: step.id.clone(),
+                    exists: resolve(&self.workspace, path).exists(),
+                });
+                return;
+            }
+            _ => return,
         };
         if find.is_empty() {
             return;
@@ -239,6 +250,8 @@ impl Executor {
         let deadline = Instant::now() + self.chain_limit();
         let mut run = ChainRun::new(&chain);
         for (i, step) in chain.steps.iter().enumerate() {
+            // Earlier steps may have moved an edit's text since approval.
+            self.locate(step, cx);
             if self
                 .run_one(i, step, classes[i], &mut run, deadline, cx)
                 .await
@@ -647,7 +660,7 @@ impl Executor {
             .map(|s| self.classifier.classify(s))
             .collect();
         for step in &chain.steps {
-            self.locate_edit(step, cx);
+            self.locate(step, cx);
         }
         if let Some(reason) = self.approval_reason(&chain, &classes) {
             let request_id = format!("{}-approval", cx.chain_id);
@@ -737,7 +750,7 @@ impl Executor {
             let dl = *deadline.get_or_insert_with(|| Instant::now() + self.chain_limit());
             st.reports.push(pending_report(&step));
             classes.push(class);
-            self.locate_edit(&step, &cx);
+            self.locate(&step, &cx);
             if self.run_one(i, &step, class, &mut st, dl, &cx).await {
                 halted = true;
             }
@@ -812,8 +825,9 @@ impl Executor {
             .map(|s| self.classifier.classify(s))
             .collect();
         if self.approval_reason(&chain, &all).is_some() {
-            // Not reachable while early starts skip irreversible steps, but
-            // approval must never be skipped: undo and ask for all of it.
+            // Early starts skip irreversible steps, so this is reached when
+            // the mode was switched to ask while the chain streamed in.
+            // Approval must never be skipped: undo and ask for all of it.
             self.restore_ran(&chain.steps, &classes, &mut st.reports, &cx)
                 .await;
             return StreamedRun::Chain(self.run_checked(chain, &cx, started).await);
@@ -825,7 +839,7 @@ impl Executor {
         if st.surprise.is_none() {
             let dl = deadline.unwrap_or_else(|| Instant::now() + self.chain_limit());
             for (i, step) in chain.steps.iter().enumerate().skip(ran) {
-                self.locate_edit(step, &cx);
+                self.locate(step, &cx);
                 if self.run_one(i, step, all[i], &mut st, dl, &cx).await {
                     break;
                 }

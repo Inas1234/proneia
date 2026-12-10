@@ -1563,8 +1563,9 @@ async fn edit_located_before_approval() {
     let ev = Events::default();
     run_with(&ex, edit_chain("b"), &ev, &AutoApprove, &Cancel::new()).await;
     let loc = located(&ev);
-    assert_eq!(loc.len(), 1);
-    assert_eq!(loc[0].1, 2);
+    // Once before approval, once more right before the step runs.
+    assert_eq!(loc.len(), 2);
+    assert!(loc.iter().all(|l| l.1 == 2), "{loc:?}");
     let asked = ev
         .0
         .lock()
@@ -1629,5 +1630,109 @@ async fn edit_located_in_streamed_run() {
         .position(|e| matches!(e, Event::StepStarted { step_id, .. } if step_id == "s1"))
         .unwrap();
     assert!(loc[0].0 < st);
+    ex.end_task().await.unwrap();
+}
+
+// --- WriteLocated, re-location, mid-stream mode switch ------------------------
+
+/// `(step_id, line)` for every EditLocated, in order.
+fn located_steps(ev: &Events) -> Vec<(String, u32)> {
+    ev.0.lock()
+        .unwrap()
+        .iter()
+        .filter_map(|e| match e {
+            Event::EditLocated { step_id, line, .. } => Some((step_id.clone(), *line)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn write_located_reports_existence_before_approval() {
+    let d = repo();
+    let (ex, _cell) = mode_executor(d.path(), PermissionMode::AskMutating);
+    let ev = Events::default();
+    let c = chain(
+        r#"{"steps":[
+        {"id":"s1","do":"write","path":"src/a.txt","content":"over\n","expect":{"file_exists":true}},
+        {"id":"s2","do":"write","path":"fresh.txt","content":"new\n","expect":{"file_exists":true}}]}"#,
+    );
+    let r = run_with(&ex, c, &ev, &AutoApprove, &Cancel::new()).await;
+    assert_eq!(r.outcome, ChainOutcome::Clean, "{}", r.model_text);
+    let all = ev.0.lock().unwrap().clone();
+    let asked = all
+        .iter()
+        .position(|e| matches!(e, Event::ApprovalRequested { .. }))
+        .unwrap();
+    let before: Vec<(String, bool)> = all[..asked]
+        .iter()
+        .filter_map(|e| match e {
+            Event::WriteLocated { step_id, exists, .. } => Some((step_id.clone(), *exists)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        before,
+        vec![("s1".to_owned(), true), ("s2".to_owned(), false)]
+    );
+}
+
+#[tokio::test]
+async fn later_edit_to_same_file_is_relocated_after_earlier_edit() {
+    let d = repo();
+    write(&d.path().join("src/a.txt"), "a\nb\nc\n");
+    let (ex, _cell) = mode_executor(d.path(), PermissionMode::AskMutating);
+    let ev = Events::default();
+    let c = chain(
+        r#"{"steps":[
+        {"id":"s1","do":"edit","path":"src/a.txt","find":"a\n","replace":"x\ny\nz\n","expect":{"applied":1}},
+        {"id":"s2","do":"edit","path":"src/a.txt","find":"c","replace":"C","expect":{"applied":1}}]}"#,
+    );
+    let r = run_with(&ex, c, &ev, &AutoApprove, &Cancel::new()).await;
+    assert_eq!(r.outcome, ChainOutcome::Clean, "{}", r.model_text);
+    let s2: Vec<u32> = located_steps(&ev)
+        .into_iter()
+        .filter(|(s, _)| s == "s2")
+        .map(|(_, l)| l)
+        .collect();
+    assert_eq!(s2.first(), Some(&3), "pre-approval location kept: {s2:?}");
+    assert_eq!(s2.last(), Some(&5), "re-located after s1 ran: {s2:?}");
+}
+
+/// Switching from auto to ask while a streamed chain runs: the steps that
+/// started early are undone and the whole chain is put up for approval.
+#[tokio::test]
+async fn mode_switched_to_ask_mid_stream_undoes_and_asks() {
+    let d = repo();
+    let p = d.path();
+    let (ex, cell) = mode_executor(p, PermissionMode::Autonomous);
+    ex.begin_task("t").await.unwrap();
+    let ev = Events::default();
+    let ask = CountingApprover(Mutex::new(0));
+    let c = chain(
+        r#"{"steps":[
+        {"id":"s1","do":"write","path":"b.txt","content":"bee\n","expect":{"file_exists":true}},
+        {"id":"s2","do":"read","path":"b.txt"}]}"#,
+    );
+    let (tx, mut f) = feed();
+    let drive = async {
+        tx.send(FeedItem::Step(c.steps[0].clone())).unwrap();
+        wait_for("s1 to write b.txt", || p.join("b.txt").exists()).await;
+        cell.set(PermissionMode::AskMutating);
+        tx.send(FeedItem::Step(c.steps[1].clone())).unwrap();
+        tx.send(FeedItem::Done(Ok(c.clone()))).unwrap();
+    };
+    let (r, ()) = tokio::join!(stream(&ex, &mut f, &ev, &ask), drive);
+    let r = report(r);
+    assert_eq!(r.outcome, ChainOutcome::Clean, "{}", r.model_text);
+    assert_eq!(*ask.0.lock().unwrap(), 1, "the whole chain was put up for approval");
+    let names = ev.names();
+    let rolled = names.iter().position(|n| n == "rolled_back");
+    let asked = names.iter().position(|n| n == "approval_requested");
+    assert!(
+        matches!((rolled, asked), (Some(a), Some(b)) if a < b),
+        "undone before asking: {names:?}"
+    );
+    assert_eq!(read(&p.join("b.txt")), "bee\n");
     ex.end_task().await.unwrap();
 }

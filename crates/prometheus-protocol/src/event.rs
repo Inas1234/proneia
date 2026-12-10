@@ -17,6 +17,8 @@ pub enum Event {
     UserMessage { text: String },
     /// An edit step's `find` text was located; `line` is 1-based.
     EditLocated { chain_id: String, step_id: String, line: u32 },
+    /// Whether a write step's target file already exists (it overwrites).
+    WriteLocated { chain_id: String, step_id: String, exists: bool },
     /// The permission mode was switched at runtime.
     PermissionModeChanged { mode: PermissionMode },
     /// A model call begins. `turn` counts model calls in the session.
