@@ -73,6 +73,7 @@ fn sample_log() -> Vec<Message> {
                 call_id: None,
                 text: "chain c1: 1/1 steps as expected".into(),
                 is_error: false,
+                images: Vec::new(),
             },
         },
         Message {
@@ -88,6 +89,7 @@ fn sample_log() -> Vec<Message> {
                 call_id: Some("call_real".into()),
                 text: "steps must not be empty".into(),
                 is_error: true,
+                images: Vec::new(),
             },
         },
         Message::user("Also update the changelog."),
@@ -193,6 +195,83 @@ fn tier_a_body_maps_calls_results_and_ids() {
     assert_eq!(m.len(), 7);
 }
 
+fn shot() -> Image {
+    Image {
+        media_type: "image/jpeg".into(),
+        data: "/9j/AAA=".into(),
+        width: 1280,
+        height: 800,
+        path: Some(".prometheus/screenshots/shot-1.png".into()),
+    }
+}
+
+fn image_log() -> Vec<Message> {
+    vec![
+        Message::user("build the page"),
+        Message {
+            role: Role::Assistant,
+            content: MessageContent::ChainCall {
+                call_id: Some("call_1".into()),
+                input: json!({"steps": []}),
+            },
+        },
+        Message {
+            role: Role::User,
+            content: MessageContent::ChainResult {
+                call_id: Some("call_1".into()),
+                text: "chain c1: 1/1 steps as expected".into(),
+                is_error: false,
+                images: vec![shot()],
+            },
+        },
+        Message::user("looks off"),
+    ]
+}
+
+#[test]
+fn images_follow_the_tool_message_as_image_url_parts() {
+    let m = render_messages(&image_log(), Tier::Tool, true);
+    assert_eq!(
+        m[2],
+        json!({"role": "tool", "tool_call_id": "call_1", "content": "chain c1: 1/1 steps as expected"})
+    );
+    assert_eq!(m[3]["role"], "user");
+    assert_eq!(m[3]["content"][0]["type"], "text");
+    assert_eq!(
+        m[3]["content"][1],
+        json!({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,/9j/AAA="}})
+    );
+    // A user text after the images joins the same message.
+    assert_eq!(m[3]["content"][2], json!({"type": "text", "text": "looks off"}));
+    assert_eq!(m.len(), 4);
+
+    // Tiers B and C: the result text and its images share one user message.
+    let m = render_messages(&image_log(), Tier::Text, true);
+    assert_eq!(m[2]["role"], "user");
+    assert_eq!(m[2]["content"][0], json!({"type": "text", "text": "chain c1: 1/1 steps as expected"}));
+    assert_eq!(m[2]["content"][1]["type"], "image_url");
+}
+
+#[test]
+fn images_off_sends_a_note_with_the_saved_path() {
+    let a = OpenAiAdapter::new(
+        "ollama",
+        "llama3",
+        &ProviderConfig { images: Some(false), base_url: Some("http://localhost:11434/v1".into()), ..Default::default() },
+    )
+    .unwrap();
+    let schema = chain_schema(&[]);
+    let log = image_log();
+    let req = ModelRequest { system: "S", log: &log, chain_schema: &schema, max_output_tokens: 100 };
+    let b = a.request_body(&req, Tier::Tool);
+    let text = b.to_string();
+    assert!(!text.contains("image_url"), "{text}");
+    assert_eq!(
+        b["messages"][3]["content"],
+        "chain c1: 1/1 steps as expected\n[1 image not shown (this model is set to text only); saved at .prometheus/screenshots/shot-1.png]"
+    );
+}
+
 #[test]
 fn dangling_call_gets_placeholder_and_texts_merge() {
     let log = vec![
@@ -208,7 +287,7 @@ fn dangling_call_gets_placeholder_and_texts_merge() {
         },
         Message::user("stop, do something else"),
     ];
-    let m = render_messages(&log, Tier::Tool);
+    let m = render_messages(&log, Tier::Tool, true);
     assert_eq!(m[0]["content"], "a\n\nb");
     // Prose and the call share one assistant message.
     assert_eq!(m[1]["content"], "I'll look first.");

@@ -31,7 +31,61 @@ pub enum MessageContent {
     /// The model's chain. `call_id` is set for tier-A tool calls.
     ChainCall { call_id: Option<String>, input: Value },
     /// The harness result for a chain (clean line or surprise report).
-    ChainResult { call_id: Option<String>, text: String, is_error: bool },
+    ChainResult {
+        call_id: Option<String>,
+        text: String,
+        is_error: bool,
+        /// Images the chain's steps produced (a `screenshot`), sent with the
+        /// result. Adapters that cannot send images write
+        /// [`Image::text_note`] instead. Masking drops old ones.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<Image>,
+    },
+}
+
+/// An image for the model, e.g. a screenshot taken by a step.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Image {
+    /// `image/png`, `image/jpeg`, ...
+    pub media_type: String,
+    /// The bytes, base64 (standard alphabet, no `data:` prefix).
+    pub data: String,
+    /// Size in pixels, for token estimates; 0 when unknown.
+    #[serde(default)]
+    pub width: u32,
+    #[serde(default)]
+    pub height: u32,
+    /// Where the full image is saved (workspace-relative when possible),
+    /// for routes that cannot show images and for masked results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+impl Image {
+    /// Rough input tokens: about `width × height / 750` for current vision
+    /// models, capped near what one image costs after the provider's own
+    /// downscaling. 1600 when the size is unknown.
+    pub fn estimated_tokens(&self) -> u64 {
+        if self.width == 0 || self.height == 0 {
+            return 1600;
+        }
+        (u64::from(self.width) * u64::from(self.height) / 750).clamp(85, 1600)
+    }
+
+    /// One line standing in for `images` where they cannot be sent:
+    /// `[2 images not shown (this model route takes text only); saved at a.png]`.
+    pub fn text_note(images: &[Image], why: &str) -> String {
+        let n = images.len();
+        let mut paths: Vec<&str> = images.iter().filter_map(|i| i.path.as_deref()).collect();
+        paths.dedup();
+        let what = if n == 1 { "1 image".to_string() } else { format!("{n} images") };
+        let at = if paths.is_empty() {
+            String::new()
+        } else {
+            format!("; saved at {}", paths.join(", "))
+        };
+        format!("[{what} not shown ({why}){at}]")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -151,4 +205,80 @@ pub trait ModelAdapter: Send + Sync {
         self.default_output_tokens()
     }
     async fn complete(&self, req: ModelRequest<'_>, sink: &dyn StreamSink) -> Result<ModelResponse, ModelError>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::extension::ToolOutput;
+    use crate::report::StepOutput;
+
+    fn shot() -> Image {
+        Image {
+            media_type: "image/jpeg".into(),
+            data: "AAAA".into(),
+            width: 1280,
+            height: 800,
+            path: Some(".prometheus/screenshots/a.png".into()),
+        }
+    }
+
+    #[test]
+    fn chain_result_images_round_trip() {
+        let m = Message {
+            role: Role::User,
+            content: MessageContent::ChainResult {
+                call_id: Some("t1".into()),
+                text: "chain c1: 1/1 steps as expected".into(),
+                is_error: false,
+                images: vec![shot()],
+            },
+        };
+        let v = serde_json::to_value(&m).unwrap();
+        assert_eq!(v["content"]["images"][0]["media_type"], "image/jpeg");
+        assert_eq!(v["content"]["images"][0]["path"], ".prometheus/screenshots/a.png");
+        let back: Message = serde_json::from_value(v).unwrap();
+        assert_eq!(back, m);
+    }
+
+    #[test]
+    fn chain_result_without_images_keeps_its_old_shape() {
+        let old = r#"{"role":"user","content":{"type":"chain_result","call_id":null,"text":"ok","is_error":false}}"#;
+        let m: Message = serde_json::from_str(old).unwrap();
+        let MessageContent::ChainResult { images, .. } = &m.content else { panic!() };
+        assert!(images.is_empty());
+        assert!(!serde_json::to_string(&m).unwrap().contains("images"));
+    }
+
+    #[test]
+    fn tool_output_images_round_trip_and_default() {
+        let t = ToolOutput { output: "saved".into(), exit_code: Some(0), images: vec![shot()] };
+        let back: ToolOutput = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
+        assert_eq!(back, t);
+        let plain: ToolOutput = serde_json::from_str(r#"{"output":"x"}"#).unwrap();
+        assert_eq!(plain, ToolOutput::text("x"));
+    }
+
+    #[test]
+    fn step_output_images_stay_out_of_events() {
+        let o = StepOutput {
+            shown: "saved".into(),
+            total_lines: 1,
+            truncated: false,
+            log_path: None,
+            exit_code: None,
+            images: vec![shot()],
+        };
+        let v = serde_json::to_value(&o).unwrap();
+        assert!(v.get("images").is_none());
+        let back: StepOutput = serde_json::from_value(v).unwrap();
+        assert!(back.images.is_empty());
+    }
+
+    #[test]
+    fn text_note_names_saved_paths_once() {
+        let note = Image::text_note(&[shot(), shot()], "text-only route");
+        assert_eq!(note, "[2 images not shown (text-only route); saved at .prometheus/screenshots/a.png]");
+        assert_eq!(shot().estimated_tokens(), 1365);
+    }
 }

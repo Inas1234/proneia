@@ -15,6 +15,7 @@ prometheus-core.workspace = true
 prometheus-plugin.workspace = true
 prometheus-tui.workspace = true
 prometheus-web.workspace = true
+prometheus-browser.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 tokio.workspace = true
@@ -26,3 +27,4 @@ tempfile.workspace = true
 
 [dev-dependencies]
 async-trait.workspace = true
+base64.workspace = true

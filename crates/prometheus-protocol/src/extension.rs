@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 use crate::chain::{Chain, StepKind};
 use crate::event::Event;
 use crate::expect::{Observation, PredicateResult};
+use crate::model::Image;
 use crate::side_effect::SideEffect;
 
 /// A custom step type, usable as `{"do": "<name>", ...}` in a chain.
@@ -43,6 +44,16 @@ pub struct ToolOutput {
     pub output: String,
     #[serde(default)]
     pub exit_code: Option<i32>,
+    /// Images for the model (a screenshot, say), sent with the chain result.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<Image>,
+}
+
+impl ToolOutput {
+    /// Text output with no exit code and no images.
+    pub fn text(output: impl Into<String>) -> Self {
+        Self { output: output.into(), exit_code: None, images: Vec::new() }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

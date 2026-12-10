@@ -185,6 +185,7 @@ mod tests {
                 truncated: false,
                 log_path: None,
                 exit_code: Some(1),
+                images: Vec::new(),
             }),
         }
     }

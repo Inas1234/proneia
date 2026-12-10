@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::chain::StepKind;
 use crate::checkpoint::CheckpointId;
 use crate::expect::PredicateResult;
+use crate::model::Image;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -32,6 +33,11 @@ pub struct StepOutput {
     /// Full output on disk: `.prometheus/logs/<chain>-<step>.log`.
     pub log_path: Option<String>,
     pub exit_code: Option<i32>,
+    /// Images the step produced, on their way to the model. Never
+    /// serialized, so events and session logs stay small; their paths are
+    /// in `shown`.
+    #[serde(default, skip_serializing)]
+    pub images: Vec<Image>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

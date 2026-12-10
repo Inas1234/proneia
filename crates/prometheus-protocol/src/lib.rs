@@ -24,7 +24,7 @@ pub use event::{Event, EventSink, SessionStats};
 pub use expect::{Expect, FileExists, Observation, PredicateResult, StrOrList, TestsExpect};
 pub use extension::{Extension, HookDecision, PredicateSpec, ToolOutput, ToolSpec};
 pub use model::{
-    Message, MessageContent, ModelAdapter, ModelError, ModelOutput, ModelRequest, ModelResponse,
+    Image, Message, MessageContent, ModelAdapter, ModelError, ModelOutput, ModelRequest, ModelResponse,
     NullSink, Role, StreamSink, Tier, Usage,
 };
 pub use report::{ChainOutcome, ChainReport, StepOutput, StepReport, StepStatus};

@@ -28,7 +28,7 @@ use futures::StreamExt;
 use prometheus_protocol::config::ProviderConfig;
 use prometheus_protocol::schema::{RUN_CHAIN_DESCRIPTION, RUN_CHAIN_TOOL};
 use prometheus_protocol::{
-    Message, MessageContent, ModelAdapter, ModelError, ModelOutput, ModelRequest, ModelResponse,
+    Image, Message, MessageContent, ModelAdapter, ModelError, ModelOutput, ModelRequest, ModelResponse,
     Role, StreamSink, Tier, Usage,
 };
 use serde_json::{Map, Value, json};
@@ -91,6 +91,8 @@ pub struct GeminiAdapter {
     prices: Prices,
     client: reqwest::Client,
     calls: Mutex<HashMap<String, CallMeta>>,
+    /// Send images; `ProviderConfig.images`, default yes.
+    images: bool,
 }
 
 impl GeminiAdapter {
@@ -122,6 +124,7 @@ impl GeminiAdapter {
             prices: Prices::from_cfg(cfg),
             client: http::client()?,
             calls: Mutex::new(HashMap::new()),
+            images: cfg.images.unwrap_or(true),
             model,
         })
     }
@@ -206,14 +209,38 @@ impl GeminiAdapter {
                 Role::Assistant => "model",
             };
             match &m.content {
-                MessageContent::ChainResult { text, is_error, .. } => match open.take() {
-                    Some(id) => push_part(&mut out, "user", function_response(id, text, *is_error)),
-                    None => push_part(
-                        &mut out,
-                        "user",
-                        json!({"text": result_text(text, *is_error)}),
-                    ),
-                },
+                MessageContent::ChainResult {
+                    text,
+                    is_error,
+                    images,
+                    ..
+                } => {
+                    let mut text = text.clone();
+                    if !images.is_empty() && !self.images {
+                        text.push('\n');
+                        text.push_str(&Image::text_note(images, "this model is set to text only"));
+                    }
+                    match open.take() {
+                        Some(id) => {
+                            push_part(&mut out, "user", function_response(id, &text, *is_error))
+                        }
+                        None => push_part(
+                            &mut out,
+                            "user",
+                            json!({"text": result_text(&text, *is_error)}),
+                        ),
+                    }
+                    // Images ride in the same user turn, after the response.
+                    if self.images {
+                        for img in images {
+                            push_part(
+                                &mut out,
+                                "user",
+                                json!({"inlineData": {"mimeType": img.media_type, "data": img.data}}),
+                            );
+                        }
+                    }
+                }
                 MessageContent::ChainCall { call_id, input } => {
                     close(&mut out, &mut open);
                     if tier == Tier::Tool && input.is_object() {

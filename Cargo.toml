@@ -20,6 +20,7 @@ prometheus-core = { path = "crates/prometheus-core" }
 prometheus-plugin = { path = "crates/prometheus-plugin" }
 prometheus-tui = { path = "crates/prometheus-tui" }
 prometheus-web = { path = "crates/prometheus-web" }
+prometheus-browser = { path = "crates/prometheus-browser" }
 
 # external
 anyhow = "1"

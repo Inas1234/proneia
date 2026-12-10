@@ -17,7 +17,7 @@ use prometheus_protocol::event::NoticeLevel;
 use prometheus_protocol::schema::chain_schema;
 use prometheus_protocol::{
     Approver, Cancel, Chain, ChainOutcome, ChainReport, ChainRunner, CheckpointBackend,
-    CheckpointId, Config, Event, EventSink, Extension, FeedItem, Message, MessageContent,
+    CheckpointId, Config, Event, EventSink, Extension, FeedItem, Image, Message, MessageContent,
     ModelAdapter, ModelError, ModelOutput, ModelRequest, ModelResponse, RestoreSummary, Role,
     RunContext, SessionStats, Step, StepFeed, StepStatus, StreamSink, StreamedRun, Tier, Usage,
 };
@@ -26,7 +26,10 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use crate::adaptive::{Adjustment, ChainLength, ModelsStore};
 use crate::config::{AgentOptions, Settings, prometheus_home};
-use crate::masking::{KEEP_RECENT, estimate_tokens, mask_old_outputs};
+use crate::masking::{
+    KEEP_RECENT, MAX_LIVE_IMAGES, MAX_RESULT_IMAGES, estimate_tokens, live_images, mask_old_images,
+    mask_old_outputs,
+};
 use crate::meter::UsageMeter;
 use crate::notes::{append_note, surprise_note};
 use crate::instructions::{Instructions, MAX_INSTRUCTION_BYTES, load_instructions};
@@ -820,6 +823,7 @@ impl Agent {
                                 call_id: Some(id),
                                 text: msg,
                                 is_error: true,
+                                images: Vec::new(),
                             },
                         }),
                         None if !repaired => self.push_log(Message::user(msg)),
@@ -1018,12 +1022,14 @@ not run: {} (over the limit of {cap} {steps} per chain); send what is still need
         if let Some(t) = undo_target(&report) {
             self.undo_stack.push(t);
         }
+        let images = report_images(&report);
         self.push_log(Message {
             role: Role::User,
             content: MessageContent::ChainResult {
                 call_id,
                 text,
                 is_error: !report.is_clean(),
+                images,
             },
         });
         sink.emit(Event::StatsUpdated {
@@ -1103,14 +1109,15 @@ not run: {} (over the limit of {cap} {steps} per chain); send what is still need
 
     fn maybe_mask(&mut self, sink: &Fanout<'_>) {
         let window = self.model.context_window();
-        if window == 0 {
-            return;
-        }
         let threshold = f64::from(self.config.context.mask_threshold) * f64::from(window);
-        if (estimate_tokens(&self.system, &self.log) as f64) <= threshold {
+        let r = if window > 0 && (estimate_tokens(&self.system, &self.log) as f64) > threshold {
+            mask_old_outputs(&mut self.log, KEEP_RECENT)
+        } else if live_images(&self.log) > MAX_LIVE_IMAGES {
+            // Screenshots are heavy: don't resend old ones every turn.
+            mask_old_images(&mut self.log, KEEP_RECENT)
+        } else {
             return;
-        }
-        let r = mask_old_outputs(&mut self.log, KEEP_RECENT);
+        };
         if r.entries > 0 {
             sink.emit(Event::ContextMasked {
                 entries: r.entries,
@@ -1609,6 +1616,18 @@ fn fallback_text(chain_id: &str, r: &ChainReport) -> String {
 }
 
 /// The checkpoint that undoes `report`, if the chain left changes behind.
+/// Images the chain's steps produced (screenshots), at most
+/// [`MAX_RESULT_IMAGES`], to go out with its result.
+fn report_images(report: &ChainReport) -> Vec<Image> {
+    report
+        .steps
+        .iter()
+        .filter_map(|s| s.output.as_ref())
+        .flat_map(|o| o.images.iter().cloned())
+        .take(MAX_RESULT_IMAGES)
+        .collect()
+}
+
 fn undo_target(report: &ChainReport) -> Option<(String, CheckpointId)> {
     let kept = report
         .steps

@@ -179,6 +179,7 @@ fn sample_log() -> Vec<Message> {
                 call_id: Some("call_x".into()),
                 text: "chain c1: 1/1".into(),
                 is_error: false,
+                images: Vec::new(),
             },
         },
         Message::user("now run the tests"),
@@ -195,6 +196,7 @@ fn sample_log() -> Vec<Message> {
                 call_id: None,
                 text: "empty chain".into(),
                 is_error: true,
+                images: Vec::new(),
             },
         },
     ]
@@ -367,6 +369,7 @@ async fn streams_function_call_with_signature_and_cached_usage() {
             call_id: None,
             text: "ok".into(),
             is_error: false,
+            images: Vec::new(),
         },
     });
     let r = a
@@ -512,5 +515,60 @@ async fn malformed_call_safety_block_overflow_and_missing_key() {
     assert!(
         matches!(e, ModelError::Auth(ref m) if m.contains("PM_TEST_SURELY_UNSET_GEMINI_KEY")),
         "{e:?}"
+    );
+}
+
+fn image_log() -> Vec<Message> {
+    vec![
+        Message::user("build the page"),
+        Message {
+            role: Role::Assistant,
+            content: MessageContent::ChainCall {
+                call_id: None,
+                input: chain(),
+            },
+        },
+        Message {
+            role: Role::User,
+            content: MessageContent::ChainResult {
+                call_id: None,
+                text: "chain c1: 1/1".into(),
+                is_error: false,
+                images: vec![Image {
+                    media_type: "image/jpeg".into(),
+                    data: "/9j/AAA=".into(),
+                    width: 1280,
+                    height: 800,
+                    path: Some(".prometheus/screenshots/shot-1.png".into()),
+                }],
+            },
+        },
+    ]
+}
+
+#[test]
+fn images_ride_in_the_function_response_turn() {
+    let schema = chain_schema(&[]);
+    let log = image_log();
+    let req = ModelRequest { system: "S", log: &log, chain_schema: &schema, max_output_tokens: 100 };
+    let b = adapter("gemini-3-pro-preview", &ProviderConfig::default()).request_body(&req, Tier::Tool);
+    let c = b["contents"].as_array().unwrap();
+    assert_eq!(c[2]["role"], "user");
+    assert_eq!(
+        c[2]["parts"][0],
+        json!({"functionResponse": {"name": "run_chain", "response": {"result": "chain c1: 1/1"}}})
+    );
+    assert_eq!(c[2]["parts"][1], json!({"inlineData": {"mimeType": "image/jpeg", "data": "/9j/AAA="}}));
+
+    // Turned off: a note with the path instead.
+    let off = ProviderConfig { images: Some(false), ..Default::default() };
+    let b = adapter("gemini-3-pro-preview", &off).request_body(&req, Tier::Tool);
+    let parts = b["contents"][2]["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 1);
+    assert!(
+        parts[0]["functionResponse"]["response"]["result"]
+            .as_str()
+            .unwrap()
+            .ends_with("saved at .prometheus/screenshots/shot-1.png]")
     );
 }

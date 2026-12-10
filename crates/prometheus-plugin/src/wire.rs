@@ -244,17 +244,11 @@ impl From<&Observation> for WireObservation {
     }
 }
 
-/// `run_tool` result: `{output, exit_code?}` or a bare string.
+/// `run_tool` result: `{output, exit_code?, images?}` or a bare string.
 pub fn parse_tool_output(v: Value) -> Result<ToolOutput, String> {
     match v {
-        Value::String(output) => Ok(ToolOutput {
-            output,
-            exit_code: None,
-        }),
-        Value::Null => Ok(ToolOutput {
-            output: String::new(),
-            exit_code: None,
-        }),
+        Value::String(output) => Ok(ToolOutput::text(output)),
+        Value::Null => Ok(ToolOutput::text(String::new())),
         Value::Object(mut m) => {
             let output = match m.remove("output") {
                 Some(Value::String(s)) => s,
@@ -266,7 +260,16 @@ pub fn parse_tool_output(v: Value) -> Result<ToolOutput, String> {
                 .or_else(|| m.remove("exitCode"))
                 .and_then(|v| v.as_i64())
                 .map(|c| c as i32);
-            Ok(ToolOutput { output, exit_code })
+            let images = match m.remove("images") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(v) => serde_json::from_value(v)
+                    .map_err(|e| format!("run_tool `images` must be [{{media_type, data, ...}}]: {e}"))?,
+            };
+            Ok(ToolOutput {
+                output,
+                exit_code,
+                images,
+            })
         }
         other => Err(format!(
             "run_tool must return {{output, exit_code?}}, got {other}"

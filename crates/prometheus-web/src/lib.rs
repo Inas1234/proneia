@@ -120,10 +120,7 @@ impl WebExtension {
         let got = fetch::get(&self.client, url, self.cfg.max_bytes).await?;
         let doc = fetch::to_doc(&got, selector)?;
         let saved = save(workspace, &got, selector, &doc).ok();
-        Ok(ToolOutput {
-            output: fetch_output(&got, &doc, saved.as_deref(), range, &self.cfg),
-            exit_code: None,
-        })
+        Ok(ToolOutput::text(fetch_output(&got, &doc, saved.as_deref(), range, &self.cfg)))
     }
 
     async fn search(&self, args: &Map<String, Value>) -> Result<ToolOutput> {
@@ -140,10 +137,7 @@ impl WebExtension {
             .map(|n| (n as usize).clamp(1, MAX_RESULTS))
             .unwrap_or(DEFAULT_RESULTS);
         let hits = search::search(&self.client, backend, query, count).await?;
-        Ok(ToolOutput {
-            output: search::render(query, backend.provider, &hits),
-            exit_code: None,
-        })
+        Ok(ToolOutput::text(search::render(query, backend.provider, &hits)))
     }
 }
 

@@ -127,6 +127,7 @@ impl GenerateTool {
         Ok(ToolOutput {
             output: summary(&job, &files, &codes, elapsed),
             exit_code: Some(0),
+            images: Vec::new(),
         })
     }
 

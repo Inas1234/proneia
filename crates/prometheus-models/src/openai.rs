@@ -15,6 +15,11 @@
 //! [`crate::parse`]; a parsed chain is returned as `ModelOutput::ToolCall`
 //! with a synthesized id so the core sees one shape. A reply that clearly
 //! meant to be a chain but does not parse gets one repair request.
+//!
+//! Images on a chain result (screenshots) go in a user message of
+//! `image_url` data-URL parts right after it, since `tool` messages take text
+//! only. `images = false` in the provider config sends a note with the saved
+//! path instead, for text-only models.
 
 pub(crate) mod http;
 pub mod sse;
@@ -31,7 +36,7 @@ use futures::StreamExt;
 use prometheus_protocol::config::ProviderConfig;
 use prometheus_protocol::schema::{RUN_CHAIN_DESCRIPTION, RUN_CHAIN_TOOL};
 use prometheus_protocol::{
-    Message, MessageContent, ModelAdapter, ModelError, ModelOutput, ModelRequest, ModelResponse,
+    Image, Message, MessageContent, ModelAdapter, ModelError, ModelOutput, ModelRequest, ModelResponse,
     Role, StreamSink, Tier, Usage,
 };
 use serde_json::{Value, json};
@@ -114,6 +119,8 @@ pub struct OpenAiAdapter {
     context_window: u32,
     prices: Prices,
     client: reqwest::Client,
+    /// Send images; `ProviderConfig.images`, default yes.
+    images: bool,
 }
 
 impl OpenAiAdapter {
@@ -153,6 +160,7 @@ impl OpenAiAdapter {
                 .unwrap_or_else(|| default_context_window(model)),
             prices: Prices::from_cfg(cfg),
             client: http::client()?,
+            images: cfg.images.unwrap_or(true),
         })
     }
 
@@ -170,7 +178,7 @@ impl OpenAiAdapter {
     pub fn request_body(&self, req: &ModelRequest<'_>, tier: Tier) -> Value {
         let system = http::system_for_tier(req.system, tier, req.chain_schema);
         let mut messages = vec![json!({"role": "system", "content": system})];
-        messages.extend(render_messages(req.log, tier));
+        messages.extend(render_messages(req.log, tier, self.images));
         let mut body = json!({
             "model": self.model,
             "messages": messages,
@@ -421,7 +429,9 @@ pub(crate) fn usage_from_openai(u: &Value) -> Usage {
 /// gets a placeholder `tool` message, since the API requires one. In tiers B
 /// and C chains are plain assistant text and results are user text.
 /// Consecutive user (or assistant) texts are merged for strict templates.
-pub(crate) fn render_messages(log: &[Message], tier: Tier) -> Vec<Value> {
+///
+/// `images: false` replaces a result's images with a text note.
+pub(crate) fn render_messages(log: &[Message], tier: Tier, images: bool) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     let mut open: Option<String> = None;
     let mut n_calls = 0usize;
@@ -438,13 +448,25 @@ pub(crate) fn render_messages(log: &[Message], tier: Tier) -> Vec<Value> {
             Role::Assistant => "assistant",
         };
         match &m.content {
-            MessageContent::ChainResult { text, is_error, .. } => {
-                let text = result_text(text, *is_error);
+            MessageContent::ChainResult {
+                text,
+                is_error,
+                images: imgs,
+                ..
+            } => {
+                let mut text = result_text(text, *is_error);
+                if !imgs.is_empty() && !images {
+                    text.push('\n');
+                    text.push_str(&Image::text_note(imgs, "this model is set to text only"));
+                }
                 match open.take() {
                     Some(id) if tier == Tier::Tool => {
                         out.push(json!({"role": "tool", "tool_call_id": id, "content": text}))
                     }
                     _ => push_text(&mut out, "user", &text),
+                }
+                if images {
+                    push_images(&mut out, imgs);
                 }
             }
             MessageContent::ChainCall { call_id, input } => {
@@ -488,11 +510,38 @@ fn push_text(out: &mut Vec<Value>, role: &str, text: &str) {
     let prev = out
         .last_mut()
         .filter(|l| l["role"] == role && l.get("tool_calls").is_none())
-        .and_then(|l| l.get_mut("content"))
-        .filter(|c| c.is_string());
+        .and_then(|l| l.get_mut("content"));
     match prev {
-        Some(prev) => *prev = json!(format!("{}\n\n{text}", prev.as_str().unwrap_or_default())),
-        None => out.push(json!({"role": role, "content": text})),
+        Some(Value::String(prev)) => *prev = format!("{prev}\n\n{text}"),
+        Some(Value::Array(parts)) => parts.push(json!({"type": "text", "text": text})),
+        _ => out.push(json!({"role": role, "content": text})),
+    }
+}
+
+/// Images as `image_url` parts of a user message: the last message when it
+/// is the user's (tiers B and C), else a new one after the `tool` result.
+fn push_images(out: &mut Vec<Value>, images: &[Image]) {
+    if images.is_empty() {
+        return;
+    }
+    let parts = images.iter().map(|i| {
+        json!({"type": "image_url", "image_url": {"url": format!("data:{};base64,{}", i.media_type, i.data)}})
+    });
+    match out.last_mut().filter(|l| l["role"] == "user") {
+        Some(last) => {
+            let mut content = match last["content"].take() {
+                Value::String(s) => vec![json!({"type": "text", "text": s})],
+                Value::Array(a) => a,
+                _ => Vec::new(),
+            };
+            content.extend(parts);
+            last["content"] = Value::Array(content);
+        }
+        None => {
+            let mut content = vec![json!({"type": "text", "text": "Images from the chain result above:"})];
+            content.extend(parts);
+            out.push(json!({"role": "user", "content": content}));
+        }
     }
 }
 

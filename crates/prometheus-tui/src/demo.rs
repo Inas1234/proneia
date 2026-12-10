@@ -206,6 +206,7 @@ fn rep(
             truncated: false,
             log_path: None,
             exit_code: Some(0),
+            images: Vec::new(),
         }),
     }
 }

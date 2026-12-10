@@ -962,6 +962,7 @@ impl Extension for Ext {
         Ok(ToolOutput {
             output: args["text"].as_str().unwrap_or("").to_uppercase(),
             exit_code: Some(0),
+            images: Vec::new(),
         })
     }
     async fn check_predicate(
@@ -1876,4 +1877,58 @@ async fn large_write_over_an_existing_file_reports_what_changed() {
     );
     assert!(!t.contains("small.txt"), "{t}");
     ex.end_task().await.unwrap();
+}
+
+/// A custom tool's images ride on the step's output to the chain report;
+/// its text comes back like any observe step.
+#[tokio::test]
+async fn custom_tool_images_reach_the_step_report() {
+    struct Camera;
+    #[async_trait]
+    impl Extension for Camera {
+        fn name(&self) -> &str {
+            "camera"
+        }
+        fn tools(&self) -> Vec<ToolSpec> {
+            vec![ToolSpec {
+                name: "screenshot".into(),
+                description: "look".into(),
+                args_schema: Value::Null,
+                side_effect: SideEffect::ReadOnly,
+                observe: true,
+            }]
+        }
+        async fn run_tool(&self, _tool: &str, _args: &Map<String, Value>, _ws: &Path) -> anyhow::Result<ToolOutput> {
+            Ok(ToolOutput {
+                output: "saved: .prometheus/screenshots/shot-1.png\nconsole errors: 0".into(),
+                exit_code: Some(0),
+                images: vec![prometheus_protocol::Image {
+                    media_type: "image/jpeg".into(),
+                    data: "/9j/".into(),
+                    width: 1280,
+                    height: 800,
+                    path: Some(".prometheus/screenshots/shot-1.png".into()),
+                }],
+            })
+        }
+    }
+    let d = tempfile::tempdir().unwrap();
+    let ex = executor(d.path(), config(), vec![Arc::new(Camera)]);
+    let r = run(
+        &ex,
+        chain(r#"{"steps":[{"id":"s1","do":"screenshot","path":"index.html","expect":{"contains":"console errors: 0"}},
+                           {"id":"s2","do":"screenshot","path":"index.html"}]}"#),
+        &Events::default(),
+    )
+    .await;
+    assert_eq!(r.outcome, ChainOutcome::Clean, "{}", r.model_text);
+    assert_eq!(r.steps[0].status, StepStatus::Passed);
+    assert_eq!(r.steps[1].status, StepStatus::Observed);
+    for s in &r.steps {
+        let out = s.output.as_ref().unwrap();
+        assert_eq!(out.images.len(), 1);
+        assert_eq!(out.images[0].path.as_deref(), Some(".prometheus/screenshots/shot-1.png"));
+    }
+    assert!(r.model_text.contains("console errors: 0"), "{}", r.model_text);
+    assert!(!r.model_text.contains("/9j/"), "image bytes stay out of the text");
 }

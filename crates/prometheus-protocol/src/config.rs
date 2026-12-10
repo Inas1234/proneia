@@ -27,6 +27,8 @@ pub struct Config {
     pub final_checks: Vec<String>,
     /// Extra system prompt text (or `@path/to/file.md`).
     pub system_prompt_append: Option<String>,
+    /// The headless browser behind the `screenshot` step.
+    pub browser: BrowserConfig,
 }
 
 impl Default for Config {
@@ -43,6 +45,7 @@ impl Default for Config {
             plugins: Vec::new(),
             final_checks: Vec::new(),
             system_prompt_append: None,
+            browser: BrowserConfig::default(),
         }
     }
 }
@@ -68,6 +71,11 @@ pub struct ProviderConfig {
     pub command: Option<String>,
     /// Overrides [`Config::thinking`] for this provider.
     pub thinking: Option<ThinkingEffort>,
+    /// Send images (screenshots) to the model. `None` means yes where the
+    /// API takes them; set `false` for a text-only model behind an
+    /// OpenAI-compatible server, and a note with the saved path is sent
+    /// instead.
+    pub images: Option<bool>,
 }
 
 /// How much extended thinking to ask the model for.
@@ -156,6 +164,24 @@ pub struct ContextConfig {
 impl Default for ContextConfig {
     fn default() -> Self {
         Self { mask_threshold: 0.6, load_notes: true, repo_map: true }
+    }
+}
+
+/// `[browser]`: the Chromium-based browser the `screenshot` step drives
+/// headless. Without `path`, Chrome, Chromium, Edge or Brave is looked up in
+/// the usual install locations and on `PATH`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrowserConfig {
+    /// Offer the `screenshot` step.
+    pub screenshot: bool,
+    /// Path to the browser binary, e.g. `C:/Program Files/Google/Chrome/Application/chrome.exe`.
+    pub path: Option<String>,
+}
+
+impl Default for BrowserConfig {
+    fn default() -> Self {
+        Self { screenshot: true, path: None }
     }
 }
 

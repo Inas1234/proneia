@@ -28,7 +28,7 @@ use futures::StreamExt;
 use prometheus_protocol::config::ProviderConfig;
 use prometheus_protocol::schema::{RUN_CHAIN_DESCRIPTION, RUN_CHAIN_TOOL};
 use prometheus_protocol::{
-    Message, MessageContent, ModelAdapter, ModelError, ModelOutput, ModelRequest, ModelResponse,
+    Image, Message, MessageContent, ModelAdapter, ModelError, ModelOutput, ModelRequest, ModelResponse,
     Role, StreamSink, Tier, Usage,
 };
 use prometheus_protocol::config::ThinkingEffort;
@@ -549,16 +549,36 @@ fn text_block(text: &str) -> Option<Value> {
 }
 
 fn tool_result(id: &str, text: &str, is_error: bool) -> Value {
+    tool_result_with(id, text, is_error, &[])
+}
+
+/// A `tool_result` block; with images its content is a list of a text block
+/// and image blocks.
+fn tool_result_with(id: &str, text: &str, is_error: bool, images: &[Image]) -> Value {
     let text = if text.trim().is_empty() {
         "(no output)"
     } else {
         text
     };
-    let mut b = json!({"type": "tool_result", "tool_use_id": id, "content": text});
+    let content = if images.is_empty() {
+        json!(text)
+    } else {
+        let mut blocks = vec![json!({"type": "text", "text": text})];
+        blocks.extend(images.iter().map(image_block));
+        Value::Array(blocks)
+    };
+    let mut b = json!({"type": "tool_result", "tool_use_id": id, "content": content});
     if is_error {
         b["is_error"] = json!(true);
     }
     b
+}
+
+fn image_block(img: &Image) -> Value {
+    json!({
+        "type": "image",
+        "source": {"type": "base64", "media_type": img.media_type, "data": img.data},
+    })
 }
 
 /// Converts the log to Messages API `messages`: consecutive messages of one
@@ -595,6 +615,7 @@ fn convert_log(log: &[Message], raw: &HashMap<String, Vec<Value>>) -> Vec<Value>
                     call_id,
                     text,
                     is_error,
+                    images,
                 },
             ) if m.role == Role::User => {
                 let id = call_id
@@ -604,10 +625,11 @@ fn convert_log(log: &[Message], raw: &HashMap<String, Vec<Value>>) -> Vec<Value>
                 match id {
                     Some(id) => {
                         pending.retain(|p| *p != id);
-                        vec![tool_result(&id, text, *is_error)]
+                        vec![tool_result_with(&id, text, *is_error, images)]
                     }
                     None => text_block(&format!("[chain result]\n{text}"))
                         .into_iter()
+                        .chain(images.iter().map(image_block))
                         .collect(),
                 }
             }
@@ -1055,8 +1077,51 @@ mod tests {
                 call_id: id.map(str::to_string),
                 text: text.into(),
                 is_error,
+                images: Vec::new(),
             },
         }
+    }
+
+    fn shot() -> Image {
+        Image {
+            media_type: "image/jpeg".into(),
+            data: "/9j/AAA=".into(),
+            width: 1280,
+            height: 800,
+            path: Some(".prometheus/screenshots/shot-1.png".into()),
+        }
+    }
+
+    fn result_with_image(id: Option<&str>, text: &str) -> Message {
+        let mut m = result(id, text, false);
+        if let MessageContent::ChainResult { images, .. } = &mut m.content {
+            images.push(shot());
+        }
+        m
+    }
+
+    #[test]
+    fn images_go_inside_the_tool_result() {
+        let log = vec![
+            Message::user("build the page"),
+            call(Some("toolu_1"), json!({"steps": []})),
+            result_with_image(Some("toolu_1"), "chain c1: 1/1 steps as expected (screenshot s1)"),
+        ];
+        let msgs = convert_log(&log, &HashMap::new());
+        let tr = &msgs[2]["content"][0];
+        assert_eq!(tr["type"], "tool_result");
+        assert_eq!(tr["tool_use_id"], "toolu_1");
+        assert_eq!(tr["content"][0], json!({"type": "text", "text": "chain c1: 1/1 steps as expected (screenshot s1)"}));
+        assert_eq!(
+            tr["content"][1],
+            json!({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": "/9j/AAA="}})
+        );
+        assert_eq!(tr["cache_control"]["type"], "ephemeral");
+
+        // No tool_use to answer: the images follow the result text as blocks.
+        let msgs = convert_log(&[result_with_image(None, "orphan")], &HashMap::new());
+        assert_eq!(msgs[0]["content"][0]["text"], "[chain result]\norphan");
+        assert_eq!(msgs[0]["content"][1]["type"], "image");
     }
 
     /// A null `chain_schema` asks for plain text: no `run_chain` tool (used by
