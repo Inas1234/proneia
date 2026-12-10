@@ -1,17 +1,20 @@
 //! A scripted, timed replay of a realistic session, played through the real
 //! renderer. `prometheus demo` uses it to show the run-ahead loop without a
-//! model: a clean investigation chain, an atomic fix that surprises and is
-//! rolled back, a corrected chain, an adaptive cap change and a finish.
+//! model: the welcome card, a clean investigation chain, an atomic fix (with
+//! line-numbered diffs) that is approved with `a`, which switches the
+//! session from ask to auto, then surprises and is rolled back, a corrected
+//! chain that runs without asking, an adaptive cap change and the Done card.
 
 use std::time::Duration;
 
+use prometheus_protocol::config::PermissionMode;
 use prometheus_protocol::event::NoticeLevel;
 use prometheus_protocol::{
     Chain, ChainOutcome, ChainReport, CheckpointId, Event, EventSink, PredicateResult,
     SessionStats, StepKind, StepOutput, StepReport, StepStatus, Usage,
 };
 
-use crate::Tui;
+use crate::{LastTask, Msg, SessionInfo, Tui};
 
 struct Player<'a> {
     tui: &'a Tui,
@@ -126,6 +129,18 @@ impl Player<'_> {
         });
     }
 
+    /// Where each edit's `find` text starts, as the executor reports it
+    /// before approval, so the diffs carry line numbers.
+    fn located(&self, chain: &str, lines: &[(&str, u32)]) {
+        for (step, line) in lines {
+            self.emit(Event::EditLocated {
+                chain_id: chain.into(),
+                step_id: (*step).into(),
+                line: *line,
+            });
+        }
+    }
+
     fn checkpoint(&self, chain: &str, step: &str) {
         self.emit(Event::Checkpointed {
             chain_id: chain.into(),
@@ -216,6 +231,25 @@ pub async fn run(tui: &Tui, speed: f32) -> anyhow::Result<()> {
 
 async fn script(p: &mut Player<'_>) -> Play {
     let task = "Expired session tokens log users out instead of refreshing. Fix it and keep the whole suite green.";
+    // The session starts in ask, so the first chain that changes files
+    // waits for a yes (as `/mode ask` would set it).
+    p.tui.send(Msg::Line("/mode ask".into()));
+    p.tui.set_session_info(SessionInfo {
+        model_display: "Opus 5.5".into(),
+        route: "claude-code".into(),
+        auth: "subscription".into(),
+        cwd: "~/code/tokenly".into(),
+        branch: Some("fix/expired-refresh".into()),
+        context_window: Some(200_000),
+        last_task: Some(LastTask {
+            summary: "Paginate the audit log endpoint with opaque cursors".into(),
+            turns: 3,
+            baseline: 11,
+            age: "yesterday".into(),
+        }),
+    });
+    p.tui.set_cap(6);
+    p.tui.welcome();
     p.emit(Event::SessionStarted {
         session_id: "demo".into(),
         model: "claude-code:opus".into(),
@@ -382,14 +416,16 @@ async fn script(p: &mut Player<'_>) -> Play {
         chain_id: "c2".into(),
         chain: c2.clone(),
     });
+    p.located("c2", &[("s1", 42), ("s2", 14)]);
     p.wait(700).await?;
+    // `a` runs it and moves the session from ask to auto.
     let ok = p
         .tui
         .approve_with(
             "c2",
             &c2,
             "",
-            Some((Duration::from_millis((2200.0 / p.speed) as u64), 'y')),
+            Some((Duration::from_millis((2600.0 / p.speed) as u64), 'a')),
         )
         .await
         .unwrap_or(false);
@@ -567,23 +603,14 @@ async fn script(p: &mut Player<'_>) -> Play {
     );
     p.emit(Event::ChainParsed {
         chain_id: "c3".into(),
-        chain: c3.clone(),
+        chain: c3,
     });
-    p.wait(700).await?;
-    let ok = p
-        .tui
-        .approve_with(
-            "c3",
-            &c3,
-            "",
-            Some((Duration::from_millis((1800.0 / p.speed) as u64), 'y')),
-        )
-        .await
-        .unwrap_or(false);
-    if !ok {
-        return Err(Quit);
-    }
-    p.wait(400).await?;
+    p.located("c3", &[("s1", 42), ("s2", 14), ("s3", 9)]);
+    // Now in auto: every step can be undone, so the chain runs without asking.
+    p.emit(Event::PermissionModeChanged {
+        mode: PermissionMode::AskIrreversible,
+    });
+    p.wait(1100).await?;
     for (id, path) in [
         ("s1", "src/auth/session.py"),
         ("s2", "src/auth/tokens.py"),

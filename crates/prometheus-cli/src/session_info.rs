@@ -93,7 +93,6 @@ fn short_cwd(workspace: &Path) -> String {
 
 /// Everything the UI shows about the session. With an agent, its resolved
 /// model and context window win over the configured spec.
-#[allow(dead_code)] // called by the welcome wiring in the next step
 pub fn session_info(settings: &Settings, agent: Option<&Agent>, workspace: &Path) -> SessionInfo {
     let spec = &settings.config.model;
     let model_part = spec.split_once(':').map_or(spec.as_str(), |(_, m)| m);

@@ -121,7 +121,12 @@ async fn drive(
     write_files(task.files, ws.path())?;
 
     let settings = bench_settings(settings, arm, limits);
-    let parts = crate::build_parts(&settings, ws.path(), Vec::new(), prometheus_protocol::ModeCell::new(settings.config.safety.mode))?;
+    let parts = crate::build_parts(
+        &settings,
+        ws.path(),
+        Vec::new(),
+        prometheus_protocol::ModeCell::new(settings.config.safety.mode),
+    )?;
     let mut agent = crate::agent_builder(&settings, model, &parts, ws.path())
         .home(Some(home.path().to_path_buf()))
         .persist(false)

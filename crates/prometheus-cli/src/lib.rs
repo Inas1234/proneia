@@ -15,9 +15,12 @@ use prometheus_plugin::PluginHost;
 use prometheus_protocol::config::PermissionMode;
 use prometheus_protocol::event::NoticeLevel;
 use prometheus_protocol::{
-    Approver, AutoApprove, Cancel, Classifier, EventSink, Extension, ModeCell, ModelAdapter, SideEffect, Step,
+    Approver, AutoApprove, Cancel, Classifier, Event, EventSink, Extension, ModeCell,
+    ModelAdapter, SideEffect, Step,
 };
-use prometheus_tui::{CommandSpec, Theme, Tui, TuiOptions, UiCommand, UserInput};
+use prometheus_models::display::{display_name, route_label};
+use prometheus_tui::{CommandSpec, PickItem, Theme, Tui, TuiOptions, UiCommand, UserInput};
+use session_info::session_info;
 
 mod bench;
 mod session_info;
@@ -211,13 +214,16 @@ fn build_parts(
     if let Some(g) = &generate {
         exec_extensions.push(g.clone());
     }
-    let executor = Arc::new(Executor::new(
-        workspace,
-        settings.config.clone(),
-        Arc::new(BuiltinChecker::new()),
-        checkpoints.clone(),
-        exec_extensions,
-    )?.with_mode(mode));
+    let executor = Arc::new(
+        Executor::new(
+            workspace,
+            settings.config.clone(),
+            Arc::new(BuiltinChecker::new()),
+            checkpoints.clone(),
+            exec_extensions,
+        )?
+        .with_mode(mode),
+    );
     Ok(Parts { executor, checkpoints, extensions, generate, meter })
 }
 
@@ -309,33 +315,40 @@ async fn session(cli: Cli, workspace: PathBuf) -> Result<()> {
     opts.plain = cli.plain || cli.print;
     let tui = Tui::new(Theme::from_config(&config.ui)?, opts)?;
     host.forward_notices(Arc::new(tui.clone()) as Arc<dyn EventSink>);
-    for (name, why) in host.failed() {
-        tui.notice(NoticeLevel::Warn, &format!("plugin {name} failed to start: {why}"));
-    }
     tui.set_model(&config.model);
 
     // The model is configured in the app. Try to bring it up, but if it is not
     // ready (no key, login needed, ...) still open the session: the user picks
     // or fixes a model with /model and /login.
-    let mut agent = match make_agent(&settings, &parts, &workspace, cli.resume.as_deref()) {
+    let (mut agent, not_ready) = match make_agent(&settings, &parts, &workspace, cli.resume.as_deref()) {
         Ok(mut a) => {
             if let Some(cap) = cli.cap {
                 a.set_chain_cap(cap);
             }
-            tui.set_cap(a.chain_cap());
-            Some(a)
+            sync_agent(&tui, &a);
+            (Some(a), None)
         }
-        Err(e) => {
-            tui.notice(
-                NoticeLevel::Warn,
-                &format!(
-                    "model `{}` is not ready: {e:#}. Use /model <provider:model> to choose one, or /login.",
-                    config.model
-                ),
-            );
-            None
-        }
+        Err(e) => (None, Some(e)),
     };
+
+    // The welcome card comes first, before any notice and before the first
+    // prompt. Print mode keeps its old output (the card on `SessionStarted`).
+    if !cli.print {
+        tui.set_session_info(session_info(&settings, agent.as_ref(), &workspace));
+        tui.welcome();
+    }
+    for (name, why) in host.failed() {
+        tui.notice(NoticeLevel::Warn, &format!("plugin {name} failed to start: {why}"));
+    }
+    if let Some(e) = not_ready {
+        tui.notice(
+            NoticeLevel::Warn,
+            &format!(
+                "model `{}` is not ready: {e:#}. Use /model <provider:model> to choose one, or /login.",
+                config.model
+            ),
+        );
+    }
 
     let auto = AutoApprove;
     let approver: &dyn Approver = if cli.print && config.safety.mode != PermissionMode::Autonomous { &auto } else { &tui };
@@ -349,6 +362,14 @@ async fn session(cli: Cli, workspace: PathBuf) -> Result<()> {
     host.shutdown().await;
     tui.shutdown();
     result
+}
+
+/// Tell the UI where a new or rebuilt agent's session stands: its running
+/// totals (restored on resume, so the next Done card counts only the new
+/// task) and its chain cap.
+fn sync_agent(tui: &Tui, a: &prometheus_core::Agent) {
+    tui.emit(Event::StatsUpdated { stats: a.stats().clone() });
+    tui.set_cap(a.chain_cap());
 }
 
 const NO_MODEL_HINT: &str =
@@ -396,6 +417,9 @@ async fn drive(
                 if cli.print {
                     return Ok(());
                 }
+                // The first call may have resolved the model, and the task may
+                // have switched branches.
+                tui.set_session_info(session_info(settings, Some(&*a), workspace));
             }
             UserInput::Command(cmd) => {
                 if !command(cmd, agent, tui, settings, parts, workspace).await? {
@@ -421,7 +445,8 @@ async fn command(
     match cmd {
         UiCommand::Quit => return Ok(false),
         UiCommand::Help => {}
-        // Handled inside the TUI; never returned here.
+        // The TUI handles `/mode` itself (it writes the shared mode cell) and
+        // never returns it; the arm only keeps the match exhaustive.
         UiCommand::Mode(_) => {}
         UiCommand::Cap(n) => match agent.as_mut() {
             Some(a) => {
@@ -475,26 +500,18 @@ async fn command(
         UiCommand::Model(None) => {
             let current = agent.as_ref().map(|a| a.config().model.clone()).unwrap_or_else(|| settings.config.model.clone());
             let ready = configured_providers(&settings.config).await;
-            let choices: Vec<&(&str, &str)> = MODELS
+            let choices: Vec<&str> = MODELS
                 .iter()
-                .filter(|(spec, _)| ready.iter().any(|p| p == provider_of(spec)))
+                .copied()
+                .filter(|spec| ready.iter().any(|p| p == provider_of(spec)))
                 .collect();
             if choices.is_empty() {
                 tui.notice(
                     NoticeLevel::Warn,
                     "No providers are signed in yet. Run /login to add one.",
                 );
-            } else {
-                let rows: Vec<(String, String)> = choices
-                    .iter()
-                    .map(|(spec, hint)| {
-                        let marker = if *spec == current { "current" } else { hint };
-                        ((*spec).to_string(), marker.to_string())
-                    })
-                    .collect();
-                if let Some(i) = tui.select("Choose a model", &rows).await {
-                    set_model(choices[i].0.to_string(), agent, tui, settings, parts, workspace).await;
-                }
+            } else if let Some(i) = tui.pick("Choose a model", model_pick_items(&choices, &current)).await {
+                set_model(choices[i].to_string(), agent, tui, settings, parts, workspace).await;
             }
         }
         UiCommand::Model(Some(spec)) => set_model(spec, agent, tui, settings, parts, workspace).await,
@@ -538,10 +555,11 @@ async fn set_model(
             if let Some(mut old) = agent.take() {
                 old.end_session().await.ok();
             }
-            tui.set_cap(a.chain_cap());
+            sync_agent(tui, &a);
             *agent = Some(a);
             *settings = s;
             tui.set_model(&spec);
+            tui.set_session_info(session_info(settings, agent.as_ref(), workspace));
             tui.notice(NoticeLevel::Info, &format!("using {spec}"));
         }
         Err(e) => tui.error(&format!("could not use {spec}: {e:#}")),
@@ -578,15 +596,27 @@ async fn think_command(
     }
 
     // Picker: effort levels, then a row that toggles the display.
-    let cur = settings.config.thinking;
     let shown = settings.config.ui.show_thinking;
-    let efforts = [
-        ThinkingEffort::Auto,
-        ThinkingEffort::High,
-        ThinkingEffort::Medium,
-        ThinkingEffort::Low,
-        ThinkingEffort::Off,
-    ];
+    let items = think_pick_items(settings.config.thinking, shown);
+    let Some(i) = tui.pick("Thinking", items).await else {
+        return;
+    };
+    match THINK_EFFORTS.get(i) {
+        Some(&eff) => set_thinking_effort(eff, agent, tui, settings, parts, workspace).await,
+        None => set_thinking_display(!shown, tui, settings),
+    }
+}
+
+/// Effort levels in the `/think` picker, in order.
+const THINK_EFFORTS: [prometheus_protocol::config::ThinkingEffort; 5] = {
+    use prometheus_protocol::config::ThinkingEffort::*;
+    [Auto, High, Medium, Low, Off]
+};
+
+/// Rows of the `/think` picker: one per effort level (its description in a
+/// column, plus `current` on the active one), then the display toggle.
+fn think_pick_items(cur: prometheus_protocol::config::ThinkingEffort, shown: bool) -> Vec<PickItem> {
+    use prometheus_protocol::config::ThinkingEffort;
     let descr = |e: ThinkingEffort| match e {
         ThinkingEffort::Auto => "model decides (adaptive)",
         ThinkingEffort::High => "deepest reasoning",
@@ -594,26 +624,22 @@ async fn think_command(
         ThinkingEffort::Low => "quick reasoning",
         ThinkingEffort::Off => "no extended thinking",
     };
-    let mut rows: Vec<(String, String)> = efforts
+    let mut items: Vec<PickItem> = THINK_EFFORTS
         .iter()
         .map(|&e| {
-            let hint = if e == cur { format!("current · {}", descr(e)) } else { descr(e).to_string() };
-            (format!("effort: {}", e.label()), hint)
+            let mut columns = vec![descr(e).to_string()];
+            if e == cur {
+                columns.push("current".into());
+            }
+            PickItem { label: format!("effort: {}", e.label()), hint: String::new(), columns }
         })
         .collect();
-    rows.push((
-        "reasoning display".to_string(),
-        if shown { "shown — choose to hide".into() } else { "hidden — choose to show".into() },
-    ));
-
-    let Some(i) = tui.select("Thinking", &rows).await else {
-        return;
-    };
-    if i < efforts.len() {
-        set_thinking_effort(efforts[i], agent, tui, settings, parts, workspace).await;
-    } else {
-        set_thinking_display(!shown, tui, settings);
-    }
+    items.push(PickItem {
+        label: "reasoning display".into(),
+        hint: String::new(),
+        columns: vec![if shown { "shown, choose to hide" } else { "hidden, choose to show" }.into()],
+    });
+    items
 }
 
 fn set_thinking_display(on: bool, tui: &Tui, settings: &mut Settings) {
@@ -645,7 +671,7 @@ async fn set_thinking_effort(
                 if let Some(mut old) = agent.take() {
                     old.end_session().await.ok();
                 }
-                tui.set_cap(a.chain_cap());
+                sync_agent(tui, &a);
                 *agent = Some(a);
             }
             Err(e) => {
@@ -686,7 +712,7 @@ async fn provider_configured(provider: &str, config: &prometheus_protocol::Confi
 async fn configured_providers(config: &prometheus_protocol::Config) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for (spec, _) in MODELS {
+    for spec in MODELS {
         let p = provider_of(spec);
         if seen.insert(p) && provider_configured(p, config).await {
             out.push(p.to_string());
@@ -695,36 +721,52 @@ async fn configured_providers(config: &prometheus_protocol::Config) -> Vec<Strin
     out
 }
 
-/// Models offered in the `/model` picker, one row per version. `(spec, hint)`;
-/// the hint is the human-readable version name. Grouped by provider; the
-/// picker filters to whichever providers are signed in.
-const MODELS: &[(&str, &str)] = &[
+/// Models offered in the `/model` picker, one row per version. Grouped by
+/// provider; the picker filters to whichever providers are signed in.
+const MODELS: &[&str] = &[
     // Claude subscription via OAuth (aliases resolve to the latest).
-    ("claude-oauth:opus", "Opus · subscription (OAuth)"),
-    ("claude-oauth:sonnet", "Sonnet · subscription (OAuth)"),
-    ("claude-oauth:haiku", "Haiku · subscription (OAuth)"),
+    "claude-oauth:opus",
+    "claude-oauth:sonnet",
+    "claude-oauth:haiku",
     // Claude subscription via the Claude Code CLI.
-    ("claude-code:opus", "Opus · Claude Code"),
-    ("claude-code:sonnet", "Sonnet · Claude Code"),
-    ("claude-code:haiku", "Haiku · Claude Code"),
+    "claude-code:opus",
+    "claude-code:sonnet",
+    "claude-code:haiku",
     // Anthropic API key — pinned versions.
-    ("anthropic:claude-opus-5-5", "Opus 5.5"),
-    ("anthropic:claude-sonnet-5-5", "Sonnet 5.5"),
-    ("anthropic:claude-haiku-5-5", "Haiku 5.5"),
-    ("anthropic:claude-opus-4-8", "Opus 4.8"),
+    "anthropic:claude-opus-5-5",
+    "anthropic:claude-sonnet-5-5",
+    "anthropic:claude-haiku-5-5",
+    "anthropic:claude-opus-4-8",
     // OpenAI / compatible.
-    ("openai:gpt-5", "GPT-5"),
-    ("openai:gpt-5-mini", "GPT-5 mini"),
+    "openai:gpt-5",
+    "openai:gpt-5-mini",
     // OpenRouter.
-    ("openrouter:qwen/qwen3-coder", "Qwen3 Coder"),
-    ("openrouter:deepseek/deepseek-v3", "DeepSeek V3"),
+    "openrouter:qwen/qwen3-coder",
+    "openrouter:deepseek/deepseek-v3",
     // Gemini.
-    ("gemini:gemini-3-pro", "Gemini 3 Pro"),
-    ("gemini:gemini-3-flash", "Gemini 3 Flash"),
+    "gemini:gemini-3-pro",
+    "gemini:gemini-3-flash",
     // Local (Ollama).
-    ("ollama:qwen3:8b", "Qwen3 8B · local"),
-    ("ollama:llama3.1:8b", "Llama 3.1 8B · local"),
+    "ollama:qwen3:8b",
+    "ollama:llama3.1:8b",
 ];
+
+/// Rows of the `/model` picker: the model's display name, then route, auth
+/// kind and `current` (on the active spec only) as aligned columns.
+fn model_pick_items(specs: &[&str], current: &str) -> Vec<PickItem> {
+    specs
+        .iter()
+        .map(|spec| {
+            let model = spec.split_once(':').map_or(*spec, |(_, m)| m);
+            let (route, auth) = route_label(spec);
+            let mut columns = vec![route, auth.to_string()];
+            if *spec == current {
+                columns.push("current".into());
+            }
+            PickItem { label: display_name(model), hint: String::new(), columns }
+        })
+        .collect()
+}
 
 /// Providers you can sign in to from inside the session. Each is either an
 /// API key or the Claude Code CLI; all are routes Anthropic and the other
@@ -1047,6 +1089,37 @@ mod tests {
     }
 
     #[test]
+    fn model_picker_rows_carry_route_auth_and_current() {
+        let specs = ["claude-code:opus", "anthropic:claude-opus-4-8", "ollama:qwen3:8b"];
+        let items = model_pick_items(&specs, "claude-code:opus");
+        let rows: Vec<(&str, Vec<&str>)> = items
+            .iter()
+            .map(|i| (i.label.as_str(), i.columns.iter().map(String::as_str).collect()))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                ("Opus 5.5", vec!["claude-code", "subscription", "current"]),
+                ("Opus 4.8", vec!["anthropic", "api key"]),
+                ("qwen3:8b", vec!["ollama", "local"]),
+            ]
+        );
+        assert!(items.iter().all(|i| i.hint.is_empty()));
+    }
+
+    #[test]
+    fn think_picker_marks_the_current_effort_in_its_own_column() {
+        use prometheus_protocol::config::ThinkingEffort;
+        let items = think_pick_items(ThinkingEffort::Medium, false);
+        assert_eq!(items.len(), THINK_EFFORTS.len() + 1);
+        let medium = items.iter().find(|i| i.label == "effort: medium").unwrap();
+        assert_eq!(medium.columns, vec!["balanced".to_string(), "current".to_string()]);
+        let high = items.iter().find(|i| i.label == "effort: high").unwrap();
+        assert_eq!(high.columns, vec!["deepest reasoning".to_string()]);
+        assert_eq!(items.last().unwrap().columns, vec!["hidden, choose to show".to_string()]);
+    }
+
+    #[test]
     fn generation_needs_a_provider_with_plain_text_side_calls() {
         let mut c = prometheus_protocol::Config::default();
         assert!(generation_supported("anthropic:claude-opus-5-5", &c));
@@ -1066,23 +1139,51 @@ mod tests {
     #[test]
     fn build_parts_registers_generate_unless_turned_off() {
         let ws = tempfile::tempdir().unwrap();
-        let parts = build_parts(&settings_for("anthropic:claude-sonnet-5-5"), ws.path(), Vec::new(), ModeCell::new(PermissionMode::AskMutating)).unwrap();
+        let parts = build_parts(
+            &settings_for("anthropic:claude-sonnet-5-5"),
+            ws.path(),
+            Vec::new(),
+            ModeCell::new(PermissionMode::AskMutating),
+        )
+        .unwrap();
         assert!(parts.generate.is_some());
         let mut off = settings_for("anthropic:claude-sonnet-5-5");
         off.agent.generate = false;
-        let parts = build_parts(&off, ws.path(), Vec::new(), ModeCell::new(PermissionMode::AskMutating)).unwrap();
+        let parts = build_parts(
+            &off,
+            ws.path(),
+            Vec::new(),
+            ModeCell::new(PermissionMode::AskMutating),
+        )
+        .unwrap();
         assert!(parts.generate.is_none());
         // Opt-in: the default settings leave it out.
         let mut default = Settings { config: prometheus_protocol::Config::default(), agent: Default::default() };
         default.config.model = "anthropic:claude-sonnet-5-5".into();
-        assert!(build_parts(&default, ws.path(), Vec::new(), ModeCell::new(PermissionMode::AskMutating)).unwrap().generate.is_none());
+        assert!(
+            build_parts(
+                &default,
+                ws.path(),
+                Vec::new(),
+                ModeCell::new(PermissionMode::AskMutating)
+            )
+            .unwrap()
+            .generate
+            .is_none()
+        );
     }
 
     #[tokio::test]
     async fn the_generator_follows_the_selected_model() {
         let ws = tempfile::tempdir().unwrap();
         let s = settings_for("anthropic:claude-sonnet-5-5");
-        let parts = build_parts(&s, ws.path(), Vec::new(), ModeCell::new(PermissionMode::AskMutating)).unwrap();
+        let parts = build_parts(
+            &s,
+            ws.path(),
+            Vec::new(),
+            ModeCell::new(PermissionMode::AskMutating),
+        )
+        .unwrap();
         let generate = parts.generate.clone().unwrap();
         assert!(generate.model().is_none(), "no model before an agent is made");
 
