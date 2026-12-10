@@ -70,6 +70,10 @@ pub enum Action {
     /// returned when the chain ends, and the expectation becomes optional.
     Shell { cmd: String, observe: bool, timeout_secs: Option<u64> },
     Edit { path: String, find: String, replace: String },
+    /// Several find/replace pairs applied in order to one file, all or none:
+    /// `{"do": "edit", "path": ..., "edits": [{"find", "replace", "all"?}]}`.
+    /// A single `edit` with `"all": true` parses to this too.
+    MultiEdit { path: String, edits: Vec<EditPair> },
     Write { path: String, content: String },
     Finish { summary: String },
     /// `"do": "<tool>"` for a tool registered by an extension. All other
@@ -82,7 +86,7 @@ impl Action {
         match self {
             Action::Read { .. } => StepKind::Read,
             Action::Shell { .. } => StepKind::Shell,
-            Action::Edit { .. } => StepKind::Edit,
+            Action::Edit { .. } | Action::MultiEdit { .. } => StepKind::Edit,
             Action::Write { .. } => StepKind::Write,
             Action::Finish { .. } => StepKind::Finish,
             Action::Custom { .. } => StepKind::Custom,
@@ -104,6 +108,10 @@ impl Action {
             Action::Read { path, lines: None } => format!("read {path}"),
             Action::Shell { cmd, .. } => format!("shell {cmd}"),
             Action::Edit { path, .. } => format!("edit {path}"),
+            Action::MultiEdit { path, edits } if edits.len() > 1 => {
+                format!("edit {path} ({} changes)", edits.len())
+            }
+            Action::MultiEdit { path, .. } => format!("edit {path}"),
             Action::Write { path, .. } => format!("write {path}"),
             Action::Finish { summary } => format!("finish {summary}"),
             Action::Custom { tool, .. } => tool.clone(),
@@ -114,6 +122,16 @@ impl Action {
     pub fn is_observe(&self) -> bool {
         matches!(self, Action::Read { .. } | Action::Shell { observe: true, .. })
     }
+}
+
+/// One find/replace pair of a multi-edit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditPair {
+    pub find: String,
+    pub replace: String,
+    /// Replace every match (there must be at least one) instead of exactly one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all: bool,
 }
 
 /// 1-based inclusive line range. Accepts `"1-80"`, `[1, 80]` or `{"start":1,"end":80}`.
@@ -192,11 +210,40 @@ impl<'de> Deserialize<'de> for Step {
                 observe: obj.remove("observe").and_then(|v| v.as_bool()).unwrap_or(false),
                 timeout_secs: obj.remove("timeout_secs").and_then(|v| v.as_u64()),
             },
-            "edit" => Action::Edit {
-                path: take_str(&mut obj, "path")?,
-                find: take_str(&mut obj, "find")?,
-                replace: take_str(&mut obj, "replace")?,
-            },
+            "edit" => {
+                let path = take_str(&mut obj, "path")?;
+                let all = obj.remove("all").and_then(|v| v.as_bool()).unwrap_or(false);
+                match obj.remove("edits") {
+                    None | Some(Value::Null) if !all => Action::Edit {
+                        path,
+                        find: take_str(&mut obj, "find")?,
+                        replace: take_str(&mut obj, "replace")?,
+                    },
+                    raw => {
+                        let mut edits: Vec<EditPair> = match raw {
+                            None | Some(Value::Null) => Vec::new(),
+                            Some(v) => serde_json::from_value(v).map_err(|e| {
+                                D::Error::custom(format!(
+                                    "step {id}: `edits` must be a list of {{\"find\", \"replace\"}} objects: {e}"
+                                ))
+                            })?,
+                        };
+                        // A top-level find/replace next to `edits` (or with
+                        // `all`) is one more pair, applied first.
+                        if obj.contains_key("find") || edits.is_empty() {
+                            edits.insert(
+                                0,
+                                EditPair {
+                                    find: take_str(&mut obj, "find")?,
+                                    replace: take_str(&mut obj, "replace")?,
+                                    all,
+                                },
+                            );
+                        }
+                        Action::MultiEdit { path, edits }
+                    }
+                }
+            }
             "write" => Action::Write {
                 path: take_str(&mut obj, "path")?,
                 content: take_str(&mut obj, "content")?,
@@ -238,6 +285,13 @@ impl Serialize for Step {
                 m.insert("path".into(), path.clone().into());
                 m.insert("find".into(), find.clone().into());
                 m.insert("replace".into(), replace.clone().into());
+            }
+            Action::MultiEdit { path, edits } => {
+                m.insert("path".into(), path.clone().into());
+                m.insert(
+                    "edits".into(),
+                    serde_json::to_value(edits).map_err(serde::ser::Error::custom)?,
+                );
             }
             Action::Write { path, content } => {
                 m.insert("path".into(), path.clone().into());
@@ -304,5 +358,64 @@ mod tests {
             _ => panic!(),
         }
         assert_eq!(c.steps[1].action, Action::Read { path: "f".into(), lines: Some(LineRange { start: 3, end: 9 }) });
+    }
+
+    #[test]
+    fn multi_edit_parses_and_round_trips() {
+        let c: Chain = serde_json::from_str(
+            r#"{"steps":[
+              {"id":"s1","do":"edit","path":"a.html","edits":[
+                {"find":"x","replace":"y"},{"find":"old","replace":"new","all":true}],
+               "expect":{"applied":2}},
+              {"id":"s2","do":"edit","path":"b","find":"p","replace":"q","all":true},
+              {"id":"s3","do":"edit","path":"c","find":"k","replace":"v"}]}"#,
+        )
+        .unwrap();
+        let pair = |f: &str, r: &str, all| EditPair {
+            find: f.into(),
+            replace: r.into(),
+            all,
+        };
+        assert_eq!(
+            c.steps[0].action,
+            Action::MultiEdit {
+                path: "a.html".into(),
+                edits: vec![pair("x", "y", false), pair("old", "new", true)]
+            }
+        );
+        assert_eq!(c.steps[0].action.kind(), StepKind::Edit);
+        assert_eq!(c.steps[0].action.verb(), "edit");
+        assert_eq!(c.steps[0].action.summary(), "edit a.html (2 changes)");
+        // `all` on the single form becomes a one-pair multi-edit.
+        assert_eq!(
+            c.steps[1].action,
+            Action::MultiEdit {
+                path: "b".into(),
+                edits: vec![pair("p", "q", true)]
+            }
+        );
+        assert_eq!(c.steps[1].action.summary(), "edit b");
+        // The plain single form is unchanged.
+        assert!(matches!(c.steps[2].action, Action::Edit { .. }));
+        let v = serde_json::to_value(&c).unwrap();
+        assert_eq!(
+            v["steps"][0]["edits"][0],
+            serde_json::json!({"find": "x", "replace": "y"})
+        );
+        let again: Chain = serde_json::from_value(v).unwrap();
+        assert_eq!(c, again);
+    }
+
+    #[test]
+    fn multi_edit_rejects_bad_pairs() {
+        let bad = |s: &str| serde_json::from_str::<Chain>(s).unwrap_err().to_string();
+        assert!(
+            bad(r#"{"steps":[{"id":"s1","do":"edit","path":"a","edits":[{"find":"x"}]}]}"#)
+                .contains("`edits` must be a list")
+        );
+        assert!(
+            bad(r#"{"steps":[{"id":"s1","do":"edit","path":"a","edits":[]}]}"#)
+                .contains("needs `find`")
+        );
     }
 }

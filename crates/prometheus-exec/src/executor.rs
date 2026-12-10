@@ -9,13 +9,14 @@ use prometheus_protocol::event::NoticeLevel;
 use prometheus_protocol::validate::{ValidationContext, validate, validate_step};
 use prometheus_protocol::{
     Action, Chain, ChainOutcome, ChainReport, ChainRunner, CheckpointBackend, Classifier, Config,
-    Event, Expect, ExpectationChecker, Extension, FeedItem, FileExists, HookDecision, LineRange,
+    EditPair, Event, Expect, ExpectationChecker, Extension, FeedItem, FileExists, HookDecision, LineRange,
     Observation, PredicateResult, RunContext, SideEffect, Step, StepFeed, StepKind, StepOutput,
     StepReport, StepStatus, StreamedRun, ToolSpec,
 };
 use tokio::time::Instant;
 
 use crate::classify::GlobClassifier;
+use crate::edits;
 use crate::output::{head_tail, lines_changed, write_log};
 use crate::paths::{absolute, resolve};
 use crate::render::{self, Observed, SurpriseText};
@@ -118,6 +119,10 @@ impl Executor {
     fn locate(&self, step: &Step, cx: &RunContext<'_>) {
         let (path, find) = match &step.action {
             Action::Edit { path, find, .. } => (path, find),
+            Action::MultiEdit { path, edits } => match edits.first() {
+                Some(first) => (path, &first.find),
+                None => return,
+            },
             Action::Write { path, .. } => {
                 cx.events.emit(Event::WriteLocated {
                     chain_id: cx.chain_id.to_owned(),
@@ -390,6 +395,9 @@ impl Executor {
         if let Action::Finish { summary } = &step.action {
             st.finish = Some((summary.clone(), run.checks.clone()));
         }
+        if let Some(a) = &run.advice {
+            st.advice.push(format!("note: {} {a}", step.id));
+        }
         if failed {
             st.surprise = Some(Surprised {
                 index: i,
@@ -416,8 +424,9 @@ impl Executor {
             observed,
             surprise,
             finish,
+            advice,
         } = st;
-        let (outcome, model_text) = match surprise {
+        let (outcome, mut model_text) = match surprise {
             None => {
                 let mut extra = Vec::new();
                 let outcome = match finish {
@@ -434,6 +443,7 @@ impl Executor {
                     }
                     None => ChainOutcome::Clean,
                 };
+                extra.extend(advice.iter().cloned());
                 (
                     outcome,
                     render::clean(chain_id, &reports, &extra, &observed),
@@ -444,6 +454,12 @@ impl Executor {
                     .await
             }
         };
+        if matches!(outcome, ChainOutcome::Surprise { .. }) {
+            for a in &advice {
+                model_text.push('\n');
+                model_text.push_str(a);
+            }
+        }
 
         let report = ChainReport {
             chain_id: chain_id.to_owned(),
@@ -722,6 +738,7 @@ impl Executor {
             observed: Vec::new(),
             surprise: None,
             finish: None,
+            advice: Vec::new(),
         };
         let mut deadline: Option<Instant> = None;
         // Once a step is held back (it may not start early, fails its own
@@ -950,8 +967,12 @@ impl Executor {
 
     async fn check(&self, step: &Step, run: &StepRun) -> Vec<PredicateResult> {
         if let Some(why) = &run.failure {
-            let expected = step
-                .expect
+            // A multi-edit's `applied` is its pair count, whatever was written.
+            let shown = match &step.action {
+                Action::MultiEdit { .. } => effective_expect(step),
+                _ => step.expect.clone(),
+            };
+            let expected = shown
                 .as_ref()
                 .map(describe_expect)
                 .filter(|s| !s.is_empty())
@@ -1014,7 +1035,7 @@ impl Executor {
         // An edit whose match count is off never applied; make sure that
         // reads as a surprise even if the checker skipped `applied`.
         match (&step.action, expect.applied, run.applied) {
-            (Action::Edit { .. }, Some(want), Some(got))
+            (Action::Edit { .. } | Action::MultiEdit { .. }, Some(want), Some(got))
                 if want != got && preds.iter().all(|p| p.passed) =>
             {
                 preds.push(PredicateResult::fail(
@@ -1046,6 +1067,7 @@ impl Executor {
                 let want = step.expect.as_ref().and_then(|e| e.applied).unwrap_or(1);
                 self.edit(path, find, replace, want)
             }
+            Action::MultiEdit { path, edits } => self.multi_edit(path, edits),
             Action::Write { path, content } => self.write(path, content),
             Action::Shell {
                 cmd, timeout_secs, ..
@@ -1237,14 +1259,63 @@ impl Executor {
         }
         let changed = lines_changed(old.as_deref().unwrap_or(""), content);
         let n = content.lines().count();
-        let output = match old {
-            None => format!("created {path} ({n} lines)"),
-            Some(_) => format!("wrote {path} ({n} lines, {changed} changed)"),
+        let large = old
+            .as_deref()
+            .and_then(|o| edits::large_write(path, o, content));
+        let output = match (&old, &large) {
+            (None, _) => format!("created {path} ({n} lines)"),
+            (Some(_), Some((size, _))) => {
+                format!("wrote {path} ({n} lines, {changed} changed; {size})")
+            }
+            (Some(_), None) => format!("wrote {path} ({n} lines, {changed} changed)"),
         };
         StepRun {
             path: Some(abs),
             lines_changed: Some(changed),
             output,
+            advice: large.and_then(|(_, a)| a),
+            ..StepRun::default()
+        }
+    }
+
+    /// Apply every pair or none, then write the file once.
+    fn multi_edit(&self, path: &str, pairs: &[EditPair]) -> StepRun {
+        let abs = resolve(&self.workspace, path);
+        let content = match std::fs::read_to_string(&abs) {
+            Ok(c) => c,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return StepRun::failed(format!("file not found: {path}"));
+            }
+            Err(e) => return StepRun::failed(format!("cannot read {path}: {e}")),
+        };
+        let done = match edits::apply(&content, pairs) {
+            Ok(done) => done,
+            Err(e) => {
+                return StepRun {
+                    path: Some(abs),
+                    applied: Some(0),
+                    lines_changed: Some(0),
+                    output: e.detail,
+                    failure: Some(format!("{}; {path} left unchanged", e.got)),
+                    ..StepRun::default()
+                };
+            }
+        };
+        if let Err(e) = std::fs::write(&abs, &done.text) {
+            return StepRun::failed(format!("cannot write {path}: {e}"));
+        }
+        let changed = lines_changed(&content, &done.text);
+        let n = pairs.len();
+        StepRun {
+            path: Some(abs),
+            applied: Some(n as u32),
+            lines_changed: Some(changed),
+            output: format!(
+                "applied {n} edit{} to {path} ({} replacement{}, {changed} lines changed)",
+                if n == 1 { "" } else { "s" },
+                done.replacements,
+                if done.replacements == 1 { "" } else { "s" },
+            ),
             ..StepRun::default()
         }
     }
@@ -1394,6 +1465,8 @@ struct ChainRun {
     surprise: Option<Surprised>,
     /// A `finish` step ran: its summary and the final checks.
     finish: Option<(String, Vec<String>)>,
+    /// Lines for the model about how steps were written (large rewrites).
+    advice: Vec<String>,
 }
 
 impl ChainRun {
@@ -1403,6 +1476,7 @@ impl ChainRun {
             observed: Vec::new(),
             surprise: None,
             finish: None,
+            advice: Vec::new(),
         }
     }
 }
@@ -1435,6 +1509,8 @@ struct StepRun {
     /// Final checks (finish) and the first failing one.
     checks: Vec<String>,
     final_failure: Option<String>,
+    /// A line for the model's report, e.g. a large file rewritten in full.
+    advice: Option<String>,
 }
 
 impl StepRun {
@@ -1494,6 +1570,12 @@ fn pending_report(s: &Step) -> StepReport {
 /// edits, `file_exists: true` for writes.
 fn effective_expect(step: &Step) -> Option<Expect> {
     let mut e = step.expect.clone()?;
+    // A multi-edit applies all its pairs or none, so `applied` counts pairs,
+    // whatever number the model wrote out of `edit` habit.
+    if let Action::MultiEdit { edits, .. } = &step.action {
+        e.applied = Some(edits.len() as u32);
+        return Some(e);
+    }
     match step.action.kind() {
         StepKind::Edit if e.applied.is_none() => e.applied = Some(1),
         StepKind::Write if e.file_exists.is_none() => e.file_exists = Some(FileExists::Flag(true)),

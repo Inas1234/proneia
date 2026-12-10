@@ -11,6 +11,7 @@
 //! `config.safety` patterns and extension tool specs.
 
 mod classify;
+mod edits;
 mod executor;
 mod output;
 mod paths;

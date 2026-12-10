@@ -68,6 +68,20 @@ export interface EditStep extends StepBase {
   replace: string;
 }
 
+/** One find/replace pair of a multi-edit; `all` replaces every match. */
+export interface EditPair {
+  find: string;
+  replace: string;
+  all?: boolean;
+}
+
+/** Several pairs applied in order to one file, all or none. */
+export interface MultiEditStep extends StepBase {
+  do: "edit";
+  path: string;
+  edits: EditPair[];
+}
+
 export interface WriteStep extends StepBase {
   do: "write";
   path: string;
@@ -85,7 +99,7 @@ export interface CustomStep extends StepBase {
   [arg: string]: unknown;
 }
 
-export type BuiltinStep = ReadStep | ShellStep | EditStep | WriteStep | FinishStep;
+export type BuiltinStep = ReadStep | ShellStep | EditStep | MultiEditStep | WriteStep | FinishStep;
 export type Step = BuiltinStep | CustomStep;
 
 /** One turn's worth of work. */

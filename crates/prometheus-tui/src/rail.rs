@@ -101,8 +101,10 @@ pub struct StepView {
     pub failures: Vec<(String, String)>,
     pub effect: Option<SideEffect>,
     pub output_lines: Option<usize>,
-    /// What an `edit` step changes, shown under it.
+    /// What an `edit` step changes, shown under it (a multi-edit's first pair).
     pub diff: Option<EditDiff>,
+    /// Pairs of a multi-edit after the first, counted under its diff.
+    pub more_edits: usize,
     /// File line of the edit's first `find` line, once the executor found it.
     pub line: Option<u32>,
     /// Line count of a `write` step's content.
@@ -456,6 +458,15 @@ impl ChainView {
 
         if !out_of_play {
             lines.extend(s.diff_rows(cols, theme));
+            if s.more_edits > 0 {
+                let n = s.more_edits;
+                let more = format!(
+                    "{} {n} more change{} in this file",
+                    g.ellipsis,
+                    if n == 1 { "" } else { "s" }
+                );
+                lines.push(rail(theme, cols.prefix).push(more, theme.style(Role::Muted)));
+            }
             if let Some(info) = s.write_info() {
                 lines.push(rail(theme, cols.prefix).push(info, theme.style(Role::Muted)));
             }
@@ -742,7 +753,14 @@ impl StepView {
             output_lines: None,
             diff: match &step.action {
                 Action::Edit { find, replace, .. } => Some(edit_diff(find, replace)),
+                Action::MultiEdit { edits, .. } => {
+                    edits.first().map(|p| edit_diff(&p.find, &p.replace))
+                }
                 _ => None,
+            },
+            more_edits: match &step.action {
+                Action::MultiEdit { edits, .. } => edits.len().saturating_sub(1),
+                _ => 0,
             },
             line: None,
             write_lines: match &step.action {
@@ -1000,7 +1018,9 @@ pub fn target_of(a: &Action) -> String {
                 first.to_owned()
             }
         }
-        Action::Edit { path, .. } | Action::Write { path, .. } => path.clone(),
+        Action::Edit { path, .. }
+        | Action::MultiEdit { path, .. }
+        | Action::Write { path, .. } => path.clone(),
         Action::Finish { summary } => summary.clone(),
         Action::Custom { args, .. } => args
             .values()
@@ -1426,6 +1446,36 @@ mod tests {
         let signed = out.iter().filter(|r| r.contains(" − ") || r.contains(" + ")).count();
         assert_eq!(signed, DIFF_MAX_LINES);
         assert!(out.iter().any(|r| r.contains("… 12 more lines")), "{out:#?}");
+    }
+
+    #[test]
+    fn multi_edit_shows_its_first_pair_and_counts_the_rest() {
+        let t0 = Instant::now();
+        let v = serde_json::json!({"steps":[
+            {"id":"s1","do":"edit","path":"index.html","edits":[
+                {"find":"<h1>Old</h1>","replace":"<h1>New</h1>"},
+                {"find":"a","replace":"b"},
+                {"find":"c","replace":"d","all":true}],
+             "expect":{"applied":3}}]});
+        let mut v = ChainView::new("c2", &serde_json::from_value(v).unwrap(), t0);
+        v.edit_located("s1", 12);
+        let out = texts(&v.render(&theme(), 100, t0, RailOpts::default()));
+        assert!(out.iter().any(|r| r.contains("index.html")), "{out:#?}");
+        assert!(
+            out.iter()
+                .any(|r| r.contains("12 −") && r.contains("<h1>Old</h1>")),
+            "{out:#?}"
+        );
+        assert!(
+            out.iter()
+                .any(|r| r.contains("12 +") && r.contains("<h1>New</h1>")),
+            "{out:#?}"
+        );
+        assert!(
+            out.iter()
+                .any(|r| r.contains("2 more changes in this file")),
+            "{out:#?}"
+        );
     }
 
     #[test]

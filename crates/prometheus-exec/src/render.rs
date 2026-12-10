@@ -116,7 +116,7 @@ pub fn step_detail(a: &Action) -> String {
         } => format!("read: {path} [{}-{}]", r.start, r.end),
         Action::Read { path, lines: None } => format!("read: {path}"),
         Action::Shell { cmd, .. } => format!("shell: {}", one_line(cmd, 120)),
-        Action::Edit { path, .. } => format!("edit: {path}"),
+        Action::Edit { path, .. } | Action::MultiEdit { path, .. } => format!("edit: {path}"),
         Action::Write { path, .. } => format!("write: {path}"),
         Action::Finish { .. } => "finish: final checks".into(),
         Action::Custom { tool, args } => {

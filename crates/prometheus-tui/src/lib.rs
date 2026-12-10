@@ -520,7 +520,9 @@ impl Approver for Tui {
 fn fallback_classify(action: &Action, safety: &SafetyConfig) -> SideEffect {
     match action {
         Action::Read { .. } | Action::Finish { .. } => SideEffect::ReadOnly,
-        Action::Edit { .. } | Action::Write { .. } => SideEffect::Reversible,
+        Action::Edit { .. } | Action::MultiEdit { .. } | Action::Write { .. } => {
+            SideEffect::Reversible
+        }
         Action::Custom { .. } => SideEffect::Compensable,
         Action::Shell { cmd, .. } => {
             let cmd = cmd.trim();

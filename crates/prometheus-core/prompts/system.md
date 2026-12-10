@@ -31,12 +31,22 @@ Answer in plain prose, with no chain, only when you need something from the user
 | --- | --- | --- | --- |
 | `read` | `path`, optional `lines` (`"40-120"`) | no | optional; the content comes back to you |
 | `shell` | `cmd`, optional `observe: true`, `timeout_secs` | depends on the command | required when the command counts as changing files; otherwise optional with `observe: true` |
-| `edit` | `path`, `find`, `replace` | yes | `{"applied": 1}` when you leave it out |
+| `edit` | `path`, `find`, `replace`; or `path`, `edits` (a list of `{"find", "replace"}`) | yes | `{"applied": 1}` when you leave it out |
 | `write` | `path`, `content` (the whole file) | yes | `{"file_exists": true}` when you leave it out |
 | `finish` | `summary` | no | none; runs the final checks |
 {{tools_section}}
 - `edit` replaces the exact `find` text. Copy it from the file as you last read it, whitespace included, with enough context to match once.
-- `write` creates a file or replaces all of it. Prefer `edit` for existing files.
+- **Change existing files with `edit`; use `write` only for new files or real rewrites.** You pay for every character you send, so rewriting a file to change part of it costs many times its changes. Put several changes to one file in one `edit` step as `edits`: the pairs apply in order, each to the text the earlier ones left, and all apply or none do. Each `find` must match once; add `"all": true` to a pair to replace every match. Its `applied` is the number of pairs:
+
+```json
+{"note": "New heading and year", "steps": [
+  {"id": "s1", "do": "edit", "path": "index.html", "edits": [
+    {"find": "<h1>Welcome</h1>", "replace": "<h1>Hello</h1>"},
+    {"find": "2025", "replace": "2026", "all": true}
+  ], "expect": {"applied": 2}}
+]}
+```
+
 - `shell` with `observe: true` sends you its output. Use it for commands you run to look (`ls`, `grep -rn`, `git log`). Commands you run to check something get an `expect` instead.
 - The harness decides from the command text whether a `shell` step changes files. Only known look-only commands count as read-only (`ls`, `cat`, `grep`, `find`, `git status/diff/log`, test runners, ...). Anything else counts as changing files even when it only checks something, for example `node -e "..." || echo NO_NODE` or `python -c "..."`, so it needs an `expect` such as `{"exit": 0}` or `{"contains": "ok"}`, even with `observe: true`. Without one the chain is rejected.
 

@@ -28,7 +28,9 @@ pub fn recheck_steps(chain: &Chain) -> HashSet<String> {
     for step in &chain.steps {
         let checks = step.expect.as_ref().is_some_and(|e| !e.is_empty());
         match &step.action {
-            Action::Write { path, .. } | Action::Edit { path, .. } => written.push(path),
+            Action::Write { path, .. }
+            | Action::Edit { path, .. }
+            | Action::MultiEdit { path, .. } => written.push(path),
             Action::Read { path, .. } if checks && written.iter().any(|w| same_path(w, path)) => {
                 out.insert(step.id.clone());
             }
@@ -152,6 +154,22 @@ mod tests {
             {"id": "s3", "do": "shell", "cmd": "cat greet.txt", "observe": true}
         ]}));
         assert!(recheck_steps(&c).is_empty());
+    }
+
+    #[test]
+    fn a_multi_edit_counts_as_a_write() {
+        let c = chain(json!({"steps": [
+            {"id": "s1", "do": "edit", "path": "index.html", "edits": [
+                {"find": "a", "replace": "b"}, {"find": "c", "replace": "d", "all": true}],
+             "expect": {"applied": 2}},
+            {"id": "s2", "do": "read", "path": "index.html", "expect": {"contains": "b"}},
+            {"id": "s3", "do": "shell", "cmd": "grep -c d index.html", "expect": {"exit": 0}},
+            {"id": "s4", "do": "finish", "summary": "done"}
+        ]}));
+        assert!(matches!(c.steps[0].action, Action::MultiEdit { .. }));
+        let r = recheck_steps(&c);
+        assert_eq!(r, HashSet::from(["s2".to_string(), "s3".to_string()]));
+        assert_eq!(calls_saved(&ran(&["s1", "s2", "s3", "s4"]), &r), 1);
     }
 
     #[test]

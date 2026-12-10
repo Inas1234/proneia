@@ -207,7 +207,9 @@ impl Classifier for GlobClassifier {
     fn classify(&self, step: &Step) -> SideEffect {
         match &step.action {
             Action::Read { .. } | Action::Finish { .. } => SideEffect::ReadOnly,
-            Action::Edit { path, .. } | Action::Write { path, .. } => self.path_class(path),
+            Action::Edit { path, .. }
+            | Action::MultiEdit { path, .. }
+            | Action::Write { path, .. } => self.path_class(path),
             Action::Shell { cmd, .. } => self.classify_command(cmd),
             Action::Custom { tool, .. } => self
                 .tools

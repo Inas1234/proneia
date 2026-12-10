@@ -74,6 +74,8 @@ prometheus-checkpoint GitCheckpoints: CheckpointBackend (hidden refs + temporary
 prometheus-exec       Executor: ChainRunner. Validates, classifies, approves, checkpoints,
                       runs steps, checks expectations, stops on the first surprise, rolls back,
                       truncates output, writes logs, renders the model-facing result text
+                      edits.rs: multi-edit (`edit` with `edits: [{find, replace, all?}]`, all
+                      pairs or none) and the "rewrote N KB, M% unchanged" note on large writes
 prometheus-models     adapters: anthropic (API key), claude_code (subscription via CLI),
                       openai (OpenAI-compatible), gemini; parse.rs (tolerant chain parser);
                       registry.rs (provider:model -> adapter); auth.rs (stored keys, login)

@@ -58,6 +58,11 @@ pub fn chain_schema(custom_tools: &[ToolSpec]) -> Value {
                         "observe": {"type": "boolean", "description": "shell: return output to you; expect becomes optional"},
                         "find": {"type": "string", "description": "edit: exact text to replace"},
                         "replace": {"type": "string", "description": "edit: replacement text"},
+                        "edits": {"type": "array", "description": "edit: several find/replace pairs for one file, applied in order, all or none (instead of find/replace)", "items": {"type": "object", "properties": {
+                            "find": {"type": "string"},
+                            "replace": {"type": "string"},
+                            "all": {"type": "boolean", "description": "replace every match instead of exactly one"}
+                        }, "required": ["find", "replace"]}},
                         "content": {"type": "string", "description": "write: full file content"},
                         "summary": {"type": "string", "description": "finish: what was done"},
                         "expect": expect_schema()
