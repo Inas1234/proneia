@@ -243,7 +243,8 @@ impl Classifier for ExecClassifier {
 struct Parts {
     executor: Arc<Executor>,
     checkpoints: Arc<GitCheckpoints>,
-    /// Plugin extensions (the agent also gets `generate` when it has a model).
+    /// Plugin extensions and the built-in web steps (the agent also gets
+    /// `generate` when it has a model).
     extensions: Vec<Arc<dyn Extension>>,
     /// The parallel `generate` step; `None` when turned off in the config or
     /// when a plugin already provides a `generate` tool. Registered with the
@@ -268,12 +269,46 @@ impl Parts {
     }
 }
 
+/// The built-in `fetch` and `search` steps, unless `[web] enabled = false`.
+/// A tool a plugin already provides is left to the plugin.
+fn web_extension(opts: &prometheus_core::WebOptions, plugins: &[Arc<dyn Extension>]) -> Option<Arc<dyn Extension>> {
+    use prometheus_web::{FETCH, SEARCH, SearchOptions, WebConfig, WebExtension};
+    if !opts.enabled {
+        return None;
+    }
+    let search = prometheus_web::search::resolve(
+        &SearchOptions {
+            provider: opts.search.clone(),
+            api_key_env: opts.api_key_env.clone(),
+            searxng_url: opts.searxng_url.clone(),
+        },
+        &|name| std::env::var(name).ok(),
+    );
+    let cfg = WebConfig {
+        timeout: std::time::Duration::from_secs(opts.timeout_secs.max(1)),
+        max_bytes: usize::try_from(opts.max_kb.max(1).saturating_mul(1024)).unwrap_or(usize::MAX),
+        search,
+        ..WebConfig::default()
+    };
+    let mut web = WebExtension::new(cfg).ok()?;
+    for name in [FETCH, SEARCH] {
+        if plugins.iter().any(|e| e.tools().iter().any(|t| t.name == name)) {
+            web = web.without(name);
+        }
+    }
+    (!web.is_empty()).then(|| Arc::new(web) as Arc<dyn Extension>)
+}
+
 fn build_parts(
     settings: &Settings,
     workspace: &Path,
     extensions: Vec<Arc<dyn Extension>>,
     mode: ModeCell,
 ) -> Result<Parts> {
+    let mut extensions = extensions;
+    if let Some(web) = web_extension(&settings.agent.web, &extensions) {
+        extensions.push(web);
+    }
     let checkpoints = Arc::new(GitCheckpoints::new(workspace));
     let meter = Arc::new(UsageMeter::new());
     let taken = extensions.iter().any(|e| e.tools().iter().any(|t| t.name == prometheus_core::generate::TOOL));
@@ -1282,6 +1317,102 @@ mod tests {
             .generate
             .is_none()
         );
+    }
+
+    #[test]
+    fn build_parts_offers_the_web_steps_unless_turned_off_or_taken() {
+        struct PluginFetch;
+        #[async_trait::async_trait]
+        impl Extension for PluginFetch {
+            fn name(&self) -> &str {
+                "mine"
+            }
+            fn tools(&self) -> Vec<prometheus_protocol::ToolSpec> {
+                vec![prometheus_protocol::ToolSpec {
+                    name: "fetch".into(),
+                    description: "mine".into(),
+                    args_schema: serde_json::Value::Null,
+                    side_effect: SideEffect::Compensable,
+                    observe: false,
+                }]
+            }
+        }
+        let ws = tempfile::tempdir().unwrap();
+        let mode = || ModeCell::new(PermissionMode::AskMutating);
+        let tools = |p: &Parts| -> Vec<(String, SideEffect)> {
+            p.extensions.iter().flat_map(|e| e.tools()).map(|t| (t.name, t.side_effect)).collect()
+        };
+        let s = settings_for("anthropic:claude-sonnet-5-5");
+        let parts = build_parts(&s, ws.path(), Vec::new(), mode()).unwrap();
+        assert_eq!(tools(&parts), [("fetch".into(), SideEffect::ReadOnly), ("search".into(), SideEffect::ReadOnly)]);
+        let step: Step = serde_json::from_str(r#"{"id":"s1","do":"fetch","url":"https://example.com"}"#).unwrap();
+        assert_eq!(parts.executor.classifier().classify(&step), SideEffect::ReadOnly);
+
+        let mut off = s.clone();
+        off.agent.web.enabled = false;
+        assert!(tools(&build_parts(&off, ws.path(), Vec::new(), mode()).unwrap()).is_empty());
+
+        let parts = build_parts(&s, ws.path(), vec![Arc::new(PluginFetch)], mode()).unwrap();
+        assert_eq!(tools(&parts), [("fetch".into(), SideEffect::Compensable), ("search".into(), SideEffect::ReadOnly)]);
+    }
+
+    #[tokio::test]
+    async fn a_fetch_chain_runs_end_to_end() {
+        use prometheus_protocol::{ChainOutcome, ChainRunner, RunContext};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        struct Quiet;
+        impl EventSink for Quiet {
+            fn emit(&self, _: Event) {}
+        }
+        // A local page; no real network.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = sock.read(&mut buf).await;
+                let body = "<html><head><title>Docs</title><script>x()</script></head>\
+                    <body><nav>Home</nav><main><h1>Hello</h1><p>Use <code>foo()</code>.</p></main></body></html>";
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = sock.write_all(format!("{head}{body}").as_bytes()).await;
+            }
+        });
+        let ws = tempfile::tempdir().unwrap();
+        // Ask-before-changes mode: a fetch changes nothing, so nothing asks.
+        // Search is off so a key in this machine's environment is never used.
+        let mut s = settings_for("anthropic:claude-sonnet-5-5");
+        s.agent.web.search = Some("off".into());
+        let parts = build_parts(
+            &s,
+            ws.path(),
+            Vec::new(),
+            ModeCell::new(PermissionMode::AskMutating),
+        )
+        .unwrap();
+        struct Refuse;
+        #[async_trait::async_trait]
+        impl Approver for Refuse {
+            async fn approve(&self, _: &str, _: &prometheus_protocol::Chain, _: &str) -> bool {
+                false
+            }
+        }
+        let chain = serde_json::from_str(&format!(
+            r#"{{"steps":[{{"id":"s1","do":"fetch","url":"http://{addr}/docs"}},{{"id":"s2","do":"search","query":"x"}}]}}"#
+        ))
+        .unwrap();
+        let cancel = Cancel::new();
+        let cx = RunContext { chain_id: "c1", max_steps: 8, events: &Quiet, approver: &Refuse, cancel: &cancel };
+        let report = parts.executor.run(chain, cx).await;
+        // The fetch ran; the unconfigured search is the surprise.
+        assert!(matches!(report.outcome, ChainOutcome::Surprise { .. }), "{}", report.model_text);
+        let shown = &report.steps[0].output.as_ref().unwrap().shown;
+        assert!(shown.starts_with(&format!("fetched http://{addr}/docs (200 text/html as markdown, ")), "{shown}");
+        assert!(shown.contains("\ntitle: Docs\nsaved: .prometheus/logs/web/127.0.0.1-"), "{shown}");
+        assert!(shown.ends_with("\n\n# Hello\n\nUse `foo()`."), "{shown}");
+        assert!(report.model_text.contains("web search is turned off"), "{}", report.model_text);
     }
 
     #[tokio::test]

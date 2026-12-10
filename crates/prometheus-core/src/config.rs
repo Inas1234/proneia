@@ -22,6 +22,14 @@ use toml::{Table, Value};
 /// max_turns = 100        # model calls per `run` before giving control back
 /// max_output_tokens = 32000  # default: the model's own (64000 for current Claude)
 /// generate = false       # offer the parallel `generate` step (when the model supports it)
+///
+/// [web]                  # the built-in `fetch` and `search` steps
+/// enabled = true
+/// search = "brave"       # brave | tavily | searxng | off; default: whichever key is set
+/// api_key_env = "MY_KEY" # default BRAVE_API_KEY / TAVILY_API_KEY
+/// searxng_url = "http://localhost:8888"
+/// timeout_secs = 30
+/// max_kb = 5120          # response bytes read at most
 /// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentOptions {
@@ -37,6 +45,34 @@ pub struct AgentOptions {
     /// its prompt section made run-ahead split one chain into two.
     #[serde(default = "yes")]
     pub generate: bool,
+    /// The `[web]` table: the built-in `fetch` and `search` steps.
+    #[serde(default)]
+    pub web: WebOptions,
+}
+
+/// `[web]`: the built-in `fetch` and `search` steps. Search keys come from
+/// the environment, never from the config file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WebOptions {
+    /// Offer `fetch` and `search` at all.
+    pub enabled: bool,
+    /// `brave`, `tavily`, `searxng` or `off`. Unset: SearXNG when
+    /// `searxng_url` is set, else Brave or Tavily by which key is set.
+    pub search: Option<String>,
+    /// Env var holding the search API key.
+    pub api_key_env: Option<String>,
+    /// A SearXNG instance (JSON format enabled).
+    pub searxng_url: Option<String>,
+    pub timeout_secs: u64,
+    /// Response bytes read at most, in KiB.
+    pub max_kb: u64,
+}
+
+impl Default for WebOptions {
+    fn default() -> Self {
+        Self { enabled: true, search: None, api_key_env: None, searxng_url: None, timeout_secs: 30, max_kb: 5120 }
+    }
 }
 
 fn yes() -> bool {
@@ -50,6 +86,7 @@ impl Default for AgentOptions {
             max_turns: 100,
             max_output_tokens: None,
             generate: false,
+            web: WebOptions::default(),
         }
     }
 }
@@ -107,6 +144,9 @@ pub fn settings_from_table(merged: Table) -> Result<Settings> {
 
 fn agent_options(t: &Table) -> Result<AgentOptions> {
     let mut o = AgentOptions::default();
+    if let Some(web) = t.get("web") {
+        o.web = web.clone().try_into().context("invalid [web] section")?;
+    }
     if let Some(v) = t.get("chain").and_then(|c| c.get("baseline")) {
         o.baseline = v
             .as_bool()
@@ -225,6 +265,25 @@ mod tests {
         let s = load_settings_from(Some(home.path()), ws.path()).unwrap();
         assert_eq!(s.config, Config::default());
         assert_eq!(s.agent, AgentOptions::default());
+    }
+
+    #[test]
+    fn web_options_load_and_merge() {
+        let home = tempfile::tempdir().unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        assert_eq!(load_settings_from(Some(home.path()), ws.path()).unwrap().agent.web, WebOptions::default());
+        write(&home.path().join("config.toml"), "[web]\nsearch = \"tavily\"\ntimeout_secs = 10\n");
+        write(&ws.path().join(".prometheus").join("config.toml"), "[web]\nenabled = false\n");
+        let s = load_settings_from(Some(home.path()), ws.path()).unwrap();
+        assert_eq!(
+            s.agent.web,
+            WebOptions { enabled: false, search: Some("tavily".into()), timeout_secs: 10, ..WebOptions::default() }
+        );
+        // The protocol config ignores the table.
+        assert_eq!(s.config, Config::default());
+        write(&ws.path().join(".prometheus").join("config.toml"), "[web]\napi_key = \"sk-1\"\n");
+        let e = load_settings_from(Some(home.path()), ws.path()).unwrap_err();
+        assert!(format!("{e:#}").contains("invalid [web] section"), "{e:#}");
     }
 
     #[test]

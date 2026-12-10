@@ -84,6 +84,9 @@ prometheus-core       Agent: turn loop, context building (stable prefix + append
                       concurrent side calls on a second adapter, metered via UsageMeter;
                       opt-in with `[agent] generate = true`)
 prometheus-plugin     PluginHost: spawns plugins, JSON-RPC over stdio, wraps each as an Extension
+prometheus-web        built-in `fetch` (URL -> readable markdown, full text saved under logs/web/)
+                      and `search` (Brave Search / Tavily / SearXNG API the user configured),
+                      offered as a read-only Extension; `[web]` in config.toml, keys from env vars
 prometheus-tui        inline renderer: chain rail, streaming text, approvals, input line,
                       slash commands, footer, themes; `demo` replay mode
 prometheus-cli        `prometheus` / `pm` binary: clap commands, wiring, run modes
@@ -127,6 +130,7 @@ model is done.
 | `<ws>/.prometheus/config.toml` | project config (overrides global) |
 | `<ws>/.prometheus/notes.md` | one line per surprise; loaded into the stable prefix |
 | `<ws>/.prometheus/logs/<chain>-<step>.log` | full step output |
+| `<ws>/.prometheus/logs/web/<host>-<hash>.md` | whole converted text of a `fetch` (`.json`/`.txt` for those) |
 | `<ws>/.prometheus/sessions/<id>.jsonl` | event log, used for resume and replay |
 | `refs/prometheus/<task-id>/<chain>-<step>` | checkpoints (git) |
 
