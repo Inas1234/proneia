@@ -14,7 +14,7 @@ use prometheus_protocol::{
     SessionStats, StepKind, StepOutput, StepReport, StepStatus, Usage,
 };
 
-use crate::{LastTask, Msg, SessionInfo, Tui};
+use crate::{LastTask, SessionInfo, Tui};
 
 struct Player<'a> {
     tui: &'a Tui,
@@ -232,8 +232,8 @@ pub async fn run(tui: &Tui, speed: f32) -> anyhow::Result<()> {
 async fn script(p: &mut Player<'_>) -> Play {
     let task = "Expired session tokens log users out instead of refreshing. Fix it and keep the whole suite green.";
     // The session starts in ask, so the first chain that changes files
-    // waits for a yes (as `/mode ask` would set it).
-    p.tui.send(Msg::Line("/mode ask".into()));
+    // waits for a yes.
+    p.tui.demo_set_mode(PermissionMode::AskMutating);
     p.tui.set_session_info(SessionInfo {
         model_display: "Opus 5.5".into(),
         route: "claude-code".into(),

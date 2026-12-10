@@ -47,7 +47,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use crossterm::event::{self as cevent, Event as TermEvent, KeyEvent, KeyEventKind};
 use crossterm::terminal;
-use prometheus_protocol::config::{ModeCell, SafetyConfig, UiConfig};
+use prometheus_protocol::config::{ModeCell, PermissionMode, SafetyConfig, UiConfig};
 use prometheus_protocol::event::NoticeLevel;
 use prometheus_protocol::{
     Action, Approver, Cancel, Chain, Classifier, Event, EventSink, SideEffect,
@@ -196,6 +196,8 @@ struct Inner {
     stop_input: Arc<AtomicBool>,
     restored: AtomicBool,
     raw: bool,
+    /// The mode cell the UI draws from (the caller's, or its own).
+    mode: ModeCell,
 }
 
 /// Handle to the running UI. Clone it freely; every clone talks to the same
@@ -258,9 +260,11 @@ impl Tui {
         app.set_cancel(opts.cancel.clone());
         app.set_history(history);
         app.set_extensions(opts.extension_commands.clone());
-        if let Some(cell) = opts.mode.clone() {
-            app.set_mode_cell(cell);
-        }
+        let mode = opts
+            .mode
+            .clone()
+            .unwrap_or_else(|| ModeCell::new(PermissionMode::AskIrreversible));
+        app.set_mode_cell(mode.clone());
 
         let color = theme.depth != ColorDepth::None || theme.name == "mono";
         let screen = Screen::new(
@@ -300,6 +304,7 @@ impl Tui {
                 stop_input,
                 restored: AtomicBool::new(false),
                 raw: interactive,
+                mode,
             }),
         })
     }
@@ -448,6 +453,11 @@ impl Tui {
 
     pub(crate) fn demo_submit(&self) {
         self.send(Msg::DemoSubmit);
+    }
+
+    /// Set the starting mode without a switch hint or a bypass confirm.
+    pub(crate) fn demo_set_mode(&self, m: PermissionMode) {
+        self.inner.mode.set(m);
     }
 
     /// Restore the terminal: commit pending output, clear the live region,

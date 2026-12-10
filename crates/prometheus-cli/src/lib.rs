@@ -19,8 +19,9 @@ use prometheus_protocol::{
     ModelAdapter, SideEffect, Step,
 };
 use prometheus_models::display::{display_name, route_label};
-use prometheus_tui::{CommandSpec, PickItem, Theme, Tui, TuiOptions, UiCommand, UserInput};
-use session_info::session_info;
+use prometheus_tui::{
+    CommandSpec, LastTask, PickItem, Theme, Tui, TuiOptions, UiCommand, UserInput,
+};
 
 mod bench;
 mod session_info;
@@ -196,6 +197,21 @@ struct Parts {
     generate: Option<Arc<GenerateTool>>,
     /// Side model calls (generation), folded into the agent's stats.
     meter: Arc<UsageMeter>,
+    /// The last task finished in this workspace before the session began,
+    /// for the welcome card. Read once at startup.
+    last_task: Option<LastTask>,
+}
+
+impl Parts {
+    /// What the UI shows about the session right now.
+    fn session_info(
+        &self,
+        settings: &Settings,
+        agent: Option<&prometheus_core::Agent>,
+        workspace: &Path,
+    ) -> prometheus_tui::SessionInfo {
+        session_info::session_info(settings, agent, workspace, self.last_task.as_ref())
+    }
 }
 
 fn build_parts(
@@ -224,7 +240,7 @@ fn build_parts(
         )?
         .with_mode(mode),
     );
-    Ok(Parts { executor, checkpoints, extensions, generate, meter })
+    Ok(Parts { executor, checkpoints, extensions, generate, meter, last_task: None })
 }
 
 /// Whether `spec`'s adapter turns a request without a chain schema into a
@@ -301,7 +317,8 @@ async fn session(cli: Cli, workspace: PathBuf) -> Result<()> {
 
     let host = PluginHost::from_config(&config, &workspace).await;
     let mode = ModeCell::new(config.safety.mode);
-    let parts = build_parts(&settings, &workspace, host.extensions(), mode.clone())?;
+    let mut parts = build_parts(&settings, &workspace, host.extensions(), mode.clone())?;
+    parts.last_task = session_info::last_task(&workspace);
 
     let cancel = Cancel::new();
     let mut opts = TuiOptions::from_config(&config.ui);
@@ -314,7 +331,6 @@ async fn session(cli: Cli, workspace: PathBuf) -> Result<()> {
     opts.version = Some(env!("CARGO_PKG_VERSION").to_string());
     opts.plain = cli.plain || cli.print;
     let tui = Tui::new(Theme::from_config(&config.ui)?, opts)?;
-    host.forward_notices(Arc::new(tui.clone()) as Arc<dyn EventSink>);
     tui.set_model(&config.model);
 
     // The model is configured in the app. Try to bring it up, but if it is not
@@ -331,12 +347,14 @@ async fn session(cli: Cli, workspace: PathBuf) -> Result<()> {
         Err(e) => (None, Some(e)),
     };
 
-    // The welcome card comes first, before any notice and before the first
-    // prompt. Print mode keeps its old output (the card on `SessionStarted`).
+    // Real model names everywhere, print mode included. The welcome card
+    // comes first, before any notice and before the first prompt; print mode
+    // keeps its old timing (the card on `SessionStarted`).
+    tui.set_session_info(parts.session_info(&settings, agent.as_ref(), &workspace));
     if !cli.print {
-        tui.set_session_info(session_info(&settings, agent.as_ref(), &workspace));
         tui.welcome();
     }
+    host.forward_notices(Arc::new(tui.clone()) as Arc<dyn EventSink>);
     for (name, why) in host.failed() {
         tui.notice(NoticeLevel::Warn, &format!("plugin {name} failed to start: {why}"));
     }
@@ -419,7 +437,7 @@ async fn drive(
                 }
                 // The first call may have resolved the model, and the task may
                 // have switched branches.
-                tui.set_session_info(session_info(settings, Some(&*a), workspace));
+                tui.set_session_info(parts.session_info(settings, Some(&*a), workspace));
             }
             UserInput::Command(cmd) => {
                 if !command(cmd, agent, tui, settings, parts, workspace).await? {
@@ -559,7 +577,7 @@ async fn set_model(
             *agent = Some(a);
             *settings = s;
             tui.set_model(&spec);
-            tui.set_session_info(session_info(settings, agent.as_ref(), workspace));
+            tui.set_session_info(parts.session_info(settings, agent.as_ref(), workspace));
             tui.notice(NoticeLevel::Info, &format!("using {spec}"));
         }
         Err(e) => tui.error(&format!("could not use {spec}: {e:#}")),

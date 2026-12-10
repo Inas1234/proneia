@@ -116,10 +116,11 @@ The live region under it, while a chain runs:
 
 ### Welcome card
 
-Committed once, at launch, before the first prompt (the CLI sends the model,
-cwd, branch and last session first; in print mode it comes with
-`SessionStarted` instead). A faint rounded frame titled `▲ prometheus
-<version>`. The left column says what Prometheus does, then `model`
+Committed once, at launch, before the first prompt and before any notice.
+The CLI sends the model, cwd, branch and last session first, in print mode
+too, so every mode shows real model names; in print mode the card itself
+comes with `SessionStarted`, as before. A faint rounded frame titled
+`▲ prometheus <version>`. The left column says what Prometheus does, then `model`
 (display name, route, auth kind), `cwd` (home-shortened, with the git
 branch in steel) and `chain` ("up to N steps per model call"). From 80
 columns a right column adds the "Reading the rail" legend (pending, held,

@@ -92,8 +92,15 @@ fn short_cwd(workspace: &Path) -> String {
 }
 
 /// Everything the UI shows about the session. With an agent, its resolved
-/// model and context window win over the configured spec.
-pub fn session_info(settings: &Settings, agent: Option<&Agent>, workspace: &Path) -> SessionInfo {
+/// model and context window win over the configured spec. `last_task` is
+/// read once at startup with [`last_task`] (only the welcome card uses it),
+/// so refreshes don't rescan the sessions folder.
+pub fn session_info(
+    settings: &Settings,
+    agent: Option<&Agent>,
+    workspace: &Path,
+    last_task: Option<&LastTask>,
+) -> SessionInfo {
     let spec = &settings.config.model;
     let model_part = spec.split_once(':').map_or(spec.as_str(), |(_, m)| m);
     let model = agent.map(|a| a.model());
@@ -106,7 +113,7 @@ pub fn session_info(settings: &Settings, agent: Option<&Agent>, workspace: &Path
         cwd: short_cwd(workspace),
         branch: git_branch(workspace),
         context_window: model.as_ref().map(|m| m.context_window()),
-        last_task: last_task(workspace),
+        last_task: last_task.cloned(),
     }
 }
 
