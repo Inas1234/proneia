@@ -100,6 +100,10 @@ pub enum ModelError {
     Network(String),
     #[error("bad response from provider: {0}")]
     BadResponse(String),
+    /// The reply hit the request's output token limit before it was complete.
+    /// Nothing from it is usable; the same call with a higher limit may work.
+    #[error("the reply was cut off at the output token limit: {0}")]
+    OutputLimit(String),
     #[error("cancelled")]
     Cancelled,
     #[error("{0}")]
@@ -136,6 +140,15 @@ pub trait ModelAdapter: Send + Sync {
     /// The concrete model id the provider resolved an alias to, if known.
     fn resolved_model(&self) -> Option<String> {
         None
+    }
+    /// Output tokens to ask for when the config sets no limit.
+    fn default_output_tokens(&self) -> u32 {
+        16_000
+    }
+    /// The largest output limit the model accepts. A call cut off at the
+    /// default is retried once at this size.
+    fn max_output_tokens(&self) -> u32 {
+        self.default_output_tokens()
     }
     async fn complete(&self, req: ModelRequest<'_>, sink: &dyn StreamSink) -> Result<ModelResponse, ModelError>;
 }

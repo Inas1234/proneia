@@ -127,10 +127,12 @@ async fn chain_surprise_rollback_and_finish() {
     assert!(seen[0].contains("hello prometheus"), "buffered read: {}", seen[0]);
     assert!(seen[1].contains("SURPRISE") && seen[1].contains("s2"), "surprise report: {}", seen[1]);
 
-    // Stats: 3 model calls; a one-step loop would have needed 2 + 1 more.
+    // Stats: 3 model calls. Chain 1's edit + observed read saves one call;
+    // the greps only re-check the file the chain just edited, so a one-step
+    // loop would not have run them and they save nothing.
     let s = agent.stats().clone();
     assert_eq!(s.turns, 3);
-    assert_eq!(s.turns_saved, 3, "{s:?}");
+    assert_eq!(s.turns_saved, 1, "{s:?}");
     assert_eq!(s.surprise_chains, 1);
 
     // A note was learned from the surprise.

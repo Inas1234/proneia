@@ -20,14 +20,18 @@ use toml::{Table, Value};
 ///
 /// [agent]
 /// max_turns = 100        # model calls per `run` before giving control back
-/// max_output_tokens = 16000
+/// max_output_tokens = 32000  # default: the model's own (64000 for current Claude)
 /// generate = false       # offer the parallel `generate` step (when the model supports it)
 /// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentOptions {
     pub baseline: bool,
     pub max_turns: u32,
-    pub max_output_tokens: u32,
+    /// Output token limit per model call. `None` uses the model's default
+    /// and lets a call cut off at that limit retry once at the model's max;
+    /// a set value is a hard cap.
+    #[serde(default)]
+    pub max_output_tokens: Option<u32>,
     /// Offer the parallel `generate` step (see [`crate::GenerateTool`]).
     /// Off by default: on the reference task the model did not use it, and
     /// its prompt section made run-ahead split one chain into two.
@@ -44,7 +48,7 @@ impl Default for AgentOptions {
         Self {
             baseline: false,
             max_turns: 100,
-            max_output_tokens: 16_000,
+            max_output_tokens: None,
             generate: false,
         }
     }
@@ -55,6 +59,9 @@ impl Default for AgentOptions {
 pub struct Settings {
     pub config: Config,
     pub agent: AgentOptions,
+    /// A config file set `model`. When false, `config.model` is only the
+    /// built-in default, and the CLI may use the last model used instead.
+    pub model_set: bool,
 }
 
 /// `$PROMETHEUS_HOME`, or `~/.prometheus`.
@@ -93,8 +100,9 @@ pub fn load_settings_from(home: Option<&Path>, workspace: &Path) -> Result<Setti
 /// Build settings from an already merged table.
 pub fn settings_from_table(merged: Table) -> Result<Settings> {
     let agent = agent_options(&merged)?;
+    let model_set = merged.contains_key("model");
     let config: Config = Value::Table(merged).try_into().context("invalid config")?;
-    Ok(Settings { config, agent })
+    Ok(Settings { config, agent, model_set })
 }
 
 fn agent_options(t: &Table) -> Result<AgentOptions> {
@@ -118,10 +126,12 @@ fn agent_options(t: &Table) -> Result<AgentOptions> {
             let n = v
                 .as_integer()
                 .context("agent.max_output_tokens must be an integer")?;
-            o.max_output_tokens = u32::try_from(n)
-                .ok()
-                .filter(|n| *n > 0)
-                .context("agent.max_output_tokens must be positive")?;
+            o.max_output_tokens = Some(
+                u32::try_from(n)
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .context("agent.max_output_tokens must be positive")?,
+            );
         }
         if let Some(v) = agent.get("generate") {
             o.generate = v
@@ -215,6 +225,20 @@ mod tests {
         let s = load_settings_from(Some(home.path()), ws.path()).unwrap();
         assert_eq!(s.config, Config::default());
         assert_eq!(s.agent, AgentOptions::default());
+    }
+
+    #[test]
+    fn max_output_tokens_is_the_model_default_unless_set() {
+        let home = tempfile::tempdir().unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        let s = load_settings_from(Some(home.path()), ws.path()).unwrap();
+        assert_eq!(s.agent.max_output_tokens, None);
+        write(&home.path().join("config.toml"), "[agent]\nmax_output_tokens = 32000\n");
+        let s = load_settings_from(Some(home.path()), ws.path()).unwrap();
+        assert_eq!(s.agent.max_output_tokens, Some(32_000));
+        assert!(!s.model_set);
+        write(&ws.path().join(".prometheus").join("config.toml"), "model = \"openai:gpt-5\"\n");
+        assert!(load_settings_from(Some(home.path()), ws.path()).unwrap().model_set);
     }
 
     #[test]

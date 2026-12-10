@@ -722,7 +722,7 @@ impl TurnOutcome {
                 };
             }
             Some("overloaded" | "server_error") => return ModelError::Overloaded(text),
-            Some("max_output_tokens") => return ModelError::BadResponse(text),
+            Some("max_output_tokens") => return ModelError::OutputLimit(text),
             _ => {}
         }
         match self.api_status {

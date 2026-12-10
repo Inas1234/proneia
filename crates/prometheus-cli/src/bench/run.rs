@@ -68,7 +68,7 @@ pub fn bench_settings(loaded: &Settings, arm: Arm, limits: &Limits) -> Settings 
         generate: loaded.agent.generate,
         ..AgentOptions::default()
     };
-    Settings { config, agent }
+    Settings { config, agent, model_set: true }
 }
 
 struct Silent;
@@ -258,7 +258,7 @@ mod tests {
     }
 
     fn settings() -> Settings {
-        Settings { config: Default::default(), agent: Default::default() }
+        Settings { config: Default::default(), agent: Default::default(), model_set: false }
     }
 
     fn limits() -> Limits {
@@ -361,7 +361,7 @@ mod tests {
         loaded.config.chain.initial_max = 3;
         loaded.config.system_prompt_append = Some("be terse".into());
         loaded.config.context.load_notes = false;
-        loaded.agent.max_output_tokens = 123;
+        loaded.agent.max_output_tokens = Some(123);
         loaded.agent.baseline = true;
 
         let limits = Limits { timeout: Duration::from_secs(300), max_calls: 7 };

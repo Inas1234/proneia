@@ -138,7 +138,7 @@ async fn real_main(cli: Cli) -> Result<()> {
     let workspace = strip_verbatim(workspace);
     match &cli.command {
         Some(Cmd::Login { provider }) => return login(provider.as_deref(), &workspace).await,
-        Some(Cmd::Status) => return status(&workspace).await,
+        Some(Cmd::Status) => return status(&cli, &workspace).await,
         Some(Cmd::Demo { speed }) => return demo(*speed),
         Some(Cmd::Sessions) => return sessions(&workspace),
         Some(Cmd::Config { init }) => return config_cmd(&workspace, *init),
@@ -147,7 +147,8 @@ async fn real_main(cli: Cli) -> Result<()> {
                 timeout: std::time::Duration::from_secs(*timeout),
                 max_calls: *max_calls,
             };
-            let s = settings(&cli, &workspace)?;
+            let mut s = settings(&cli, &workspace)?;
+            resolve_model(&mut s, &cli).await;
             return bench::cmd::bench_cmd(s, &workspace, tasks.as_deref(), only.as_deref(), limits).await;
         }
         None => {}
@@ -176,6 +177,59 @@ fn settings(cli: &Cli, workspace: &Path) -> Result<Settings> {
         s.agent.baseline = true;
     }
     Ok(s)
+}
+
+/// Where the last model used is kept: `~/.prometheus/last_model`.
+fn last_model_file(home: Option<&Path>) -> Option<PathBuf> {
+    home.map(|h| h.join("last_model"))
+}
+
+fn read_last_model(home: Option<&Path>) -> Option<String> {
+    let text = std::fs::read_to_string(last_model_file(home)?).ok()?;
+    Some(text.trim().to_string()).filter(|s| s.contains(':'))
+}
+
+/// Remember `spec` as the model to start with next time.
+fn save_last_model(home: Option<&Path>, spec: &str) {
+    let Some(file) = last_model_file(home) else { return };
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(e) = std::fs::write(&file, format!("{spec}\n")) {
+        tracing::warn!("saving the last model to {}: {e}", file.display());
+    }
+}
+
+/// The model to start with when neither `-m`, `PROMETHEUS_MODEL` nor a
+/// config file names one: the last model used if its provider is still
+/// signed in, else the first model of the first signed-in provider.
+fn default_model(last: Option<&str>, ready: &[String]) -> Option<String> {
+    let is_ready = |spec: &str| ready.iter().any(|p| p == provider_of(spec));
+    if let Some(last) = last.filter(|l| is_ready(l)) {
+        return Some(last.to_string());
+    }
+    MODELS.iter().find(|spec| is_ready(spec)).map(|s| s.to_string())
+}
+
+/// Apply [`default_model`] to `s` unless the model was chosen explicitly.
+async fn resolve_model(s: &mut Settings, cli: &Cli) {
+    if cli.model.is_some() || s.model_set {
+        return;
+    }
+    let home = prometheus_core::prometheus_home();
+    let last = read_last_model(home.as_deref());
+    // Check the last model's provider alone first: the full scan runs the
+    // Claude Code CLI, which is slow.
+    if let Some(l) = &last
+        && provider_configured(provider_of(l), &s.config).await
+    {
+        s.config.model = l.clone();
+        return;
+    }
+    let ready = configured_providers(&s.config).await;
+    if let Some(m) = default_model(None, &ready) {
+        s.config.model = m;
+    }
 }
 
 /// Classifies through the executor so approval prompts match what will run.
@@ -224,7 +278,10 @@ fn build_parts(
     let meter = Arc::new(UsageMeter::new());
     let taken = extensions.iter().any(|e| e.tools().iter().any(|t| t.name == prometheus_core::generate::TOOL));
     let generate = (settings.agent.generate && !taken).then(|| {
-        Arc::new(GenerateTool::idle(meter.clone()).with_max_output_tokens(settings.agent.max_output_tokens))
+        Arc::new(match settings.agent.max_output_tokens {
+            Some(n) => GenerateTool::idle(meter.clone()).with_max_output_tokens(n),
+            None => GenerateTool::idle(meter.clone()),
+        })
     });
     let mut exec_extensions = extensions.clone();
     if let Some(g) = &generate {
@@ -313,6 +370,7 @@ fn make_agent(
 
 async fn session(cli: Cli, workspace: PathBuf) -> Result<()> {
     let mut settings = settings(&cli, &workspace)?;
+    resolve_model(&mut settings, &cli).await;
     let config = settings.config.clone();
 
     let host = PluginHost::from_config(&config, &workspace).await;
@@ -341,6 +399,7 @@ async fn session(cli: Cli, workspace: PathBuf) -> Result<()> {
             if let Some(cap) = cli.cap {
                 a.set_chain_cap(cap);
             }
+            save_last_model(prometheus_core::prometheus_home().as_deref(), &settings.config.model);
             sync_agent(&tui, &a);
             (Some(a), None)
         }
@@ -496,7 +555,13 @@ async fn command(
                     s.input_tokens,
                     s.cached_input_tokens,
                     s.output_tokens,
-                    s.cost_usd.map(|c| format!("${c:.4}")).unwrap_or_else(|| "subscription / unknown".into()),
+                    match s.cost_usd {
+                        Some(c) if route_label(&a.config().model).1 == "subscription" => {
+                            format!("${c:.4} at API rates (your plan is not billed per token)")
+                        }
+                        Some(c) => format!("${c:.4}"),
+                        None => "unknown".into(),
+                    },
                 );
                 tui.show_output("stats", &body);
             }
@@ -577,6 +642,7 @@ async fn set_model(
             *agent = Some(a);
             *settings = s;
             tui.set_model(&spec);
+            save_last_model(prometheus_core::prometheus_home().as_deref(), &spec);
             tui.set_session_info(parts.session_info(settings, agent.as_ref(), workspace));
             tui.notice(NoticeLevel::Info, &format!("using {spec}"));
         }
@@ -713,7 +779,9 @@ async fn provider_configured(provider: &str, config: &prometheus_protocol::Confi
         "claude-oauth" => prometheus_models::claude_oauth::load().is_some(),
         "claude-code" | "claude" | "subscription" => {
             let cmd = config.providers.get("claude-code").and_then(|p| p.command.clone());
-            !auth::claude_code_status_fast(cmd.as_deref()).await.needs_login()
+            let st = auth::claude_code_status_fast(cmd.as_deref()).await;
+            // Not installed, unreadable status or an expired login is not connected.
+            st.installed && st.error.is_none() && st.logged_in && !st.login_expired
         }
         // Local servers need no key; count them only if the user configured one.
         "ollama" | "vllm" | "llamacpp" | "lmstudio" | "sglang" => {
@@ -1000,8 +1068,9 @@ async fn login(provider: Option<&str>, workspace: &Path) -> Result<()> {
     Ok(())
 }
 
-async fn status(workspace: &Path) -> Result<()> {
-    let s = load_settings(workspace)?;
+async fn status(cli: &Cli, workspace: &Path) -> Result<()> {
+    let mut s = settings(cli, workspace)?;
+    resolve_model(&mut s, cli).await;
     println!("workspace   {}", workspace.display());
     println!("model       {}", s.config.model);
     let cmd = s.config.providers.get("claude-code").and_then(|p| p.command.clone());
@@ -1100,10 +1169,34 @@ mod tests {
     use super::*;
 
     fn settings_for(model: &str) -> Settings {
-        let mut s = Settings { config: prometheus_protocol::Config::default(), agent: Default::default() };
+        let mut s = Settings { config: prometheus_protocol::Config::default(), agent: Default::default(), model_set: false };
         s.config.model = model.to_string();
         s.agent.generate = true;
         s
+    }
+
+    #[test]
+    fn default_model_is_the_last_used_while_its_provider_is_signed_in() {
+        let ready = |ps: &[&str]| ps.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            default_model(Some("openai:gpt-5-mini"), &ready(&["claude-oauth", "openai"])).as_deref(),
+            Some("openai:gpt-5-mini")
+        );
+        // The last provider is gone: the first signed-in provider's first model.
+        assert_eq!(
+            default_model(Some("claude-code:opus"), &ready(&["claude-oauth"])).as_deref(),
+            Some("claude-oauth:opus")
+        );
+        assert_eq!(default_model(None, &ready(&["gemini"])).as_deref(), Some("gemini:gemini-3-pro"));
+        assert_eq!(default_model(Some("claude-code:opus"), &[]), None);
+    }
+
+    #[test]
+    fn last_model_round_trips_through_its_file() {
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(read_last_model(Some(home.path())), None);
+        save_last_model(Some(home.path()), "claude-oauth:sonnet");
+        assert_eq!(read_last_model(Some(home.path())).as_deref(), Some("claude-oauth:sonnet"));
     }
 
     #[test]
@@ -1176,7 +1269,7 @@ mod tests {
         .unwrap();
         assert!(parts.generate.is_none());
         // Opt-in: the default settings leave it out.
-        let mut default = Settings { config: prometheus_protocol::Config::default(), agent: Default::default() };
+        let mut default = Settings { config: prometheus_protocol::Config::default(), agent: Default::default(), model_set: false };
         default.config.model = "anthropic:claude-sonnet-5-5".into();
         assert!(
             build_parts(

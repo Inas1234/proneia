@@ -299,6 +299,7 @@ impl AgentBuilder {
             resumed_from: None,
             pending_notes: Vec::new(),
             pending_events: Vec::new(),
+            rechecks: Default::default(),
             undo_stack: Vec::new(),
         })
     }
@@ -370,6 +371,9 @@ pub struct Agent {
     pending_notes: Vec<String>,
     /// Events produced outside `run` (e.g. by `set_chain_cap`).
     pending_events: Vec<Event>,
+    /// Steps of the running chain that only re-check what it wrote; they
+    /// don't count as saved calls (see [`crate::savings`]).
+    rechecks: std::collections::HashSet<String>,
     /// `(chain id, checkpoint before its first kept mutation)`, newest last.
     undo_stack: Vec<(String, CheckpointId)>,
 }
@@ -882,6 +886,7 @@ impl Agent {
             approver,
             cancel,
         };
+        self.rechecks = crate::savings::recheck_steps(&chain);
         let report = self.runner.run(chain, cx).await;
         self.after_chain(chain_id, report, cut, cap, call_id, sink, cancel)
     }
@@ -916,6 +921,7 @@ impl Agent {
                 input,
             },
         });
+        self.rechecks = crate::savings::recheck_steps(&chain);
         let report = match live.finish(Ok(chain.clone())).await? {
             StreamedRun::Chain(r) => r,
             StreamedRun::NoChain { report } => report.unwrap_or_else(|| ChainReport {
@@ -983,7 +989,8 @@ not run: {} (over the limit of {cap} {steps} per chain); send what is still need
                 s.surprise_chains += 1;
             }
             s.steps_run += report.steps_run() as u32;
-            s.turns_saved += report.turns_saved() as u32;
+            let rechecks = std::mem::take(&mut self.rechecks);
+            s.turns_saved += crate::savings::calls_saved(&report, &rechecks) as u32;
             if let Some(adj) = self.chain_len.record(report.is_clean()) {
                 self.on_cap_change(adj);
                 for e in std::mem::take(&mut self.pending_events) {
@@ -1119,6 +1126,8 @@ not run: {} (over the limit of {cap} {steps} per chain); send what is still need
         let streams = self.model.tier() == Tier::Tool;
         let mut attempt = 0u32;
         let mut overflow_retried = false;
+        let user_limit = self.options.max_output_tokens;
+        let mut output_limit = user_limit.unwrap_or_else(|| self.model.default_output_tokens());
         loop {
             if cancel.is_cancelled() {
                 return Err(CallError::Cancelled);
@@ -1144,7 +1153,7 @@ not run: {} (over the limit of {cap} {steps} per chain); send what is still need
                 system: &self.system,
                 log: &self.log,
                 chain_schema: &self.chain_schema,
-                max_output_tokens: self.options.max_output_tokens,
+                max_output_tokens: output_limit,
             };
             let res = {
                 let call = model.complete(req, &stream);
@@ -1225,6 +1234,32 @@ not run: {} (over the limit of {cap} {steps} per chain); send what is still need
                                 entries: r.entries,
                                 tokens_freed: r.tokens_freed,
                             });
+                        }
+                        // Cut off at the default limit: nothing from the call
+                        // is usable, so ask once more with room to finish.
+                        ModelError::OutputLimit(m)
+                            if user_limit.is_none()
+                                && output_limit < self.model.max_output_tokens() =>
+                        {
+                            let next = self.model.max_output_tokens();
+                            sink.emit(Event::Notice {
+                                level: NoticeLevel::Warn,
+                                message: format!(
+                                    "the reply was cut off at {output_limit} output tokens; retrying with {next}"
+                                ),
+                            });
+                            tracing::warn!("output limit hit ({m}); retrying at {next}");
+                            output_limit = next;
+                        }
+                        ModelError::OutputLimit(m) => {
+                            let hint = if user_limit.is_some() {
+                                "raise agent.max_output_tokens, or ask for the work in smaller pieces"
+                            } else {
+                                "ask for the work in smaller pieces"
+                            };
+                            return Err(CallError::Failed(anyhow!(
+                                "the reply was cut off at the output token limit ({output_limit}) before it was complete ({m}); {hint}"
+                            )));
                         }
                         e if e.is_retryable() && attempt < self.retry.max_retries => {
                             let after = match &e {

@@ -23,6 +23,7 @@ struct Seen {
     system: String,
     log: Vec<Message>,
     schema: Value,
+    max_output_tokens: u32,
 }
 
 /// One piece of a scripted `run_chain` input stream.
@@ -46,6 +47,8 @@ struct MockModel {
     first_call: Mutex<Option<Instant>>,
     /// When each `complete` returned.
     returned: Mutex<Vec<Instant>>,
+    /// `(default, max)` output tokens, when not the trait's defaults.
+    output_limits: Option<(u32, u32)>,
 }
 
 impl MockModel {
@@ -59,7 +62,16 @@ impl MockModel {
             seen: Mutex::new(Vec::new()),
             first_call: Mutex::new(None),
             returned: Mutex::new(Vec::new()),
+            output_limits: None,
         })
+    }
+    fn with_output_limits(tier: Tier, script: Vec<Result<ModelResponse, ModelError>>, default: u32, max: u32) -> Arc<Self> {
+        let mut m = Arc::into_inner(Self::new(tier, script)).unwrap();
+        m.output_limits = Some((default, max));
+        Arc::new(m)
+    }
+    fn limits_seen(&self) -> Vec<u32> {
+        self.seen.lock().unwrap().iter().map(|s| s.max_output_tokens).collect()
     }
     fn streaming(
         script: Vec<Result<ModelResponse, ModelError>>,
@@ -88,6 +100,12 @@ impl ModelAdapter for MockModel {
     fn context_window(&self) -> u32 {
         self.window.load(Ordering::SeqCst)
     }
+    fn default_output_tokens(&self) -> u32 {
+        self.output_limits.map_or(16_000, |l| l.0)
+    }
+    fn max_output_tokens(&self) -> u32 {
+        self.output_limits.map_or(16_000, |l| l.1)
+    }
     async fn complete(
         &self,
         req: ModelRequest<'_>,
@@ -101,6 +119,7 @@ impl ModelAdapter for MockModel {
             system: req.system.to_string(),
             log: req.log.to_vec(),
             schema: req.chain_schema.clone(),
+            max_output_tokens: req.max_output_tokens,
         });
         if !self.delay.is_zero() {
             tokio::time::sleep(self.delay).await;
@@ -824,6 +843,39 @@ async fn retryable_errors_back_off_and_others_fail() {
 }
 
 #[tokio::test]
+async fn output_limit_uses_the_model_default_and_retries_once_at_its_max() {
+    let env = env();
+    let cut = || Err(ModelError::OutputLimit("cut off at 64000 tokens".into()));
+    let model = MockModel::with_output_limits(Tier::Tool, vec![cut(), tool("t1", finish_only())], 64_000, 128_000);
+    let runner = MockRunner::new(vec![Run::Clean]);
+    let mut agent = builder(&env, Config::default(), &model, &runner).build().unwrap();
+    let ev = Events::default();
+    assert_eq!(
+        run(&mut agent, "go", &ev).await.unwrap(),
+        RunOutcome::Finished { summary: "done".into() }
+    );
+    assert_eq!(model.limits_seen(), vec![64_000, 128_000], "default first, then the model's max");
+    assert_eq!(ev.count(|e| matches!(e, Event::Notice { message, .. } if message.contains("128000"))), 1);
+    assert_eq!(ev.count(|e| matches!(e, Event::Error { .. })), 0);
+
+    // At the max already: no second try at the same size.
+    let model = MockModel::with_output_limits(Tier::Tool, vec![cut(), cut()], 64_000, 128_000);
+    let mut agent = builder(&env, Config::default(), &model, &runner).build().unwrap();
+    let err = run(&mut agent, "go", &Events::default()).await.unwrap_err();
+    assert!(err.to_string().contains("cut off"), "{err}");
+    assert_eq!(model.limits_seen(), vec![64_000, 128_000]);
+
+    // A limit set in config is the user's cap: it is used and never raised.
+    let model = MockModel::with_output_limits(Tier::Tool, vec![cut()], 64_000, 128_000);
+    let mut agent = builder(&env, Config::default(), &model, &runner)
+        .options(prometheus_core::AgentOptions { max_output_tokens: Some(8_000), ..Default::default() })
+        .build()
+        .unwrap();
+    assert!(run(&mut agent, "go", &Events::default()).await.is_err());
+    assert_eq!(model.limits_seen(), vec![8_000]);
+}
+
+#[tokio::test]
 async fn failed_final_checks_continue_and_declines_stop() {
     let env = env();
     let model = MockModel::new(
@@ -930,6 +982,7 @@ async fn cancel_stops_after_the_chain_and_interrupts_model_calls() {
         seen: Mutex::new(Vec::new()),
         first_call: Mutex::new(None),
         returned: Mutex::new(Vec::new()),
+        output_limits: None,
     });
     let mut agent = builder(&env, Config::default(), &slow, &runner)
         .build()

@@ -90,8 +90,8 @@ async fn oauth_token_is_sent_as_bearer_with_claude_code_identity() {
     );
     assert_eq!(body["system"][1]["text"], "SYS");
     assert!(matches!(&resp.output, ModelOutput::ToolCall { call_id, .. } if call_id == "toolu_01"));
-    // A subscription is not billed per token.
-    assert!(resp.usage.cost_usd.is_none());
+    // Not billed per token, but costed at API rates so runs can be compared.
+    assert!(resp.usage.cost_usd.is_some_and(|c| c > 0.0), "{:?}", resp.usage);
 
     std::fs::remove_dir_all(home).unwrap();
 }

@@ -1370,7 +1370,7 @@ impl App {
             facts.push(format!("{} tokens", fmt_tokens(tokens)));
         }
         let (display, _, auth) = self.model_parts();
-        let model: Vec<String> = [display, auth]
+        let model: Vec<String> = [display, auth.clone()]
             .into_iter()
             .filter(|p| !p.is_empty())
             .collect();
@@ -1378,7 +1378,12 @@ impl App {
             facts.push(sanitize(&model.join(", ")));
         }
         if let Some(c) = s.cost_usd.filter(|c| *c >= 0.0) {
-            facts.push(format!("${c:.2}"));
+            // A subscription isn't billed per token: say what the figure is.
+            if auth == "subscription" {
+                facts.push(format!("${c:.2} at API rates"));
+            } else {
+                facts.push(format!("${c:.2}"));
+            }
         }
         if s.wall_ms > 0 {
             facts.push(fmt_duration(s.wall_ms));

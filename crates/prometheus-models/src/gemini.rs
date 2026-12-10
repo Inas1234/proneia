@@ -412,11 +412,13 @@ impl GeminiAdapter {
                 input: Value::String(why),
             }));
         }
+        if raw.text.trim().is_empty() && finish == "MAX_TOKENS" {
+            return Err(ModelError::OutputLimit(
+                "the output token limit was reached before the model answered".into(),
+            ));
+        }
         if raw.text.trim().is_empty() {
             return Err(ModelError::BadResponse(match finish {
-                "MAX_TOKENS" => {
-                    "the output token limit was reached before the model answered".into()
-                }
                 "" | "STOP" => "the model returned an empty reply".into(),
                 other => format!("Gemini returned no content (finish reason {other})"),
             }));

@@ -16,6 +16,7 @@ pub mod masking;
 pub mod meter;
 pub mod notes;
 pub mod prompt;
+pub mod savings;
 pub mod session;
 pub mod stream;
 

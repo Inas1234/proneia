@@ -589,7 +589,7 @@ fn interpret(raw: Raw, tier: Tier) -> Result<Interpreted, ModelError> {
         }));
     }
     if raw.text.trim().is_empty() && raw.finish_reason.as_deref() == Some("length") {
-        return Err(ModelError::BadResponse(
+        return Err(ModelError::OutputLimit(
             "the output token limit was reached before the model answered".into(),
         ));
     }

@@ -53,8 +53,8 @@ pub fn build(model: &str, cfg: &ProviderConfig) -> anyhow::Result<Arc<dyn ModelA
 pub fn build_oauth(model: &str, cfg: &ProviderConfig) -> anyhow::Result<Arc<dyn ModelAdapter>> {
     let mut a = AnthropicAdapter::new(model, cfg, None)?;
     a.oauth = true;
-    // A subscription is not billed per token.
-    a.prices = None;
+    // A subscription is not billed per token, but the API-rate cost is still
+    // the fair way to compare runs; the UI labels it as such.
     Ok(Arc::new(a))
 }
 
@@ -460,6 +460,17 @@ impl ModelAdapter for AnthropicAdapter {
 
     fn context_window(&self) -> u32 {
         self.context_window
+    }
+
+    /// Current models take up to 128K output tokens when streamed (every
+    /// request here streams). Start at 64K: thinking counts against the same
+    /// limit, and a chain that writes a whole file needs the room.
+    fn default_output_tokens(&self) -> u32 {
+        if supports_adaptive_thinking(&self.model) { 64_000 } else { 16_000 }
+    }
+
+    fn max_output_tokens(&self) -> u32 {
+        if supports_adaptive_thinking(&self.model) { 128_000 } else { 16_000 }
     }
 
     async fn complete(
@@ -926,8 +937,8 @@ impl StreamAccumulator {
         let output = match call {
             Some((id, input)) if !refused => {
                 if stop.as_deref() == Some("max_tokens") {
-                    return Err(ModelError::BadResponse(
-                        "the chain was cut off at max_tokens; raise max_output_tokens or ask for a shorter chain".into(),
+                    return Err(ModelError::OutputLimit(
+                        "the run_chain call stopped at max_tokens before it was complete".into(),
                     ));
                 }
                 let input = input.map_err(|e| {
@@ -1050,6 +1061,17 @@ mod tests {
 
     /// A null `chain_schema` asks for plain text: no `run_chain` tool (used by
     /// side calls such as parallel generation).
+    #[test]
+    fn output_limits_follow_the_model() {
+        let cfg = ProviderConfig::default();
+        for m in ["opus", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2", "claude-opus-4-6"] {
+            let a = adapter(m, &cfg);
+            assert_eq!((a.default_output_tokens(), a.max_output_tokens()), (64_000, 128_000), "{m}");
+        }
+        let old = adapter("claude-3-5-haiku-20241022", &cfg);
+        assert_eq!((old.default_output_tokens(), old.max_output_tokens()), (16_000, 16_000), "unchanged for older models");
+    }
+
     #[test]
     fn null_schema_sends_no_tools() {
         let a = adapter("sonnet", &ProviderConfig::default());
@@ -1301,7 +1323,7 @@ event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
             .replace("\\\"src/lib.rs\\\"}]}", "\\\"src/li")
             .replace("\"tool_use\"},\"usage\"", "\"max_tokens\"},\"usage\"");
         assert!(
-            matches!(parse_all(&cut, 64, &NullSink), Err(ModelError::BadResponse(m)) if m.contains("max_tokens"))
+            matches!(parse_all(&cut, 64, &NullSink), Err(ModelError::OutputLimit(_)))
         );
 
         let refused = SSE_CHAIN.replace("\"tool_use\"},\"usage\"", "\"refusal\"},\"usage\"");
