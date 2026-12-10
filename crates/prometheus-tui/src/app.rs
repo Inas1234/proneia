@@ -244,6 +244,9 @@ pub struct App {
     /// Session stats when the current task started; the Done card shows
     /// the difference.
     task_base: SessionStats,
+    /// When the current task was sent. Core adds a run's wall time only
+    /// after `TaskFinished`, so the Done card times the task itself.
+    task_started_at: Option<Instant>,
     /// Files the current task changed: `(chain, step, path)` of each passed
     /// `edit`/`write`, dropped again when that step is undone.
     changed: Vec<(String, String, String)>,
@@ -294,6 +297,7 @@ impl App {
             last_input_tokens: 0,
             task_started: false,
             task_base: SessionStats::default(),
+            task_started_at: None,
             changed: Vec::new(),
             thinking: None,
             thinking_text: String::new(),
@@ -782,11 +786,24 @@ impl App {
         }
         let cwd = self.status_info().cwd;
         if !cwd.is_empty() {
-            let room = w.saturating_sub(info.width()).max(8);
+            let branch = self
+                .info
+                .branch
+                .as_deref()
+                .filter(|b| !b.is_empty())
+                .map(sanitize);
+            // The branch keeps its place; the path gives way from the start.
+            let branch_w = branch.as_ref().map_or(0, |b| str_width(b) + 3);
+            let room = w.saturating_sub(info.width() + branch_w).max(8);
             info.add(
                 truncate_str_start(&sanitize(&short_home(&cwd)), room, g.ellipsis),
                 t.style(Role::Text),
             );
+            if let Some(b) = branch {
+                info.add(" (", t.style(Role::Muted));
+                info.add(b, t.style(Role::Rewind));
+                info.add(")", t.style(Role::Muted));
+            }
         }
         let hint = indent(4).push("Type a task, or /help for commands", t.style(Role::Muted));
         vec![
@@ -1097,7 +1114,7 @@ impl App {
                     self.cap = stats.max_chain_len;
                 }
                 self.stats = stats;
-                self.task_card(&summary);
+                self.task_card(&summary, now);
             }
             Event::Notice { level, message } => self.notice(level, &message),
             Event::Error { message } => {
@@ -1180,15 +1197,16 @@ impl App {
         self.commit_notice(lines);
     }
 
-    /// Note a passed `edit`/`write` for the Done card, or drop one that
-    /// was undone.
+    /// Note an `edit`/`write` that ran (passed, observed, or surprised:
+    /// it may still have changed the file) for the Done card, or drop one
+    /// that was undone.
     fn track_change(&mut self, chain_id: &str, r: &StepReport) {
         if !matches!(r.kind, StepKind::Edit | StepKind::Write) {
             return;
         }
         let same = |c: &String, s: &String| c == chain_id && *s == r.id;
         match r.status {
-            StepStatus::Passed => {
+            StepStatus::Passed | StepStatus::Observed | StepStatus::Surprised => {
                 if self.changed.iter().any(|(c, s, _)| same(c, s)) {
                     return;
                 }
@@ -1216,14 +1234,23 @@ impl App {
     /// A task starts: its Done card counts from here.
     fn begin_task(&mut self) {
         self.task_base = self.stats.clone();
+        self.task_started_at = Some(Instant::now());
         self.changed.clear();
         self.task_started = true;
     }
 
     /// What the task that just finished did: the session stats minus the
-    /// stats when it started.
-    fn task_stats(&self) -> SessionStats {
+    /// stats when it started. Core sends `TaskFinished` before it adds the
+    /// run's wall time (that follows in `StatsUpdated`), so when the wall
+    /// time has not moved the task's own elapsed time stands in.
+    fn task_stats(&self, now: Instant) -> SessionStats {
         let (s, b) = (&self.stats, &self.task_base);
+        let wall_ms = match s.wall_ms.saturating_sub(b.wall_ms) {
+            0 => self
+                .task_started_at
+                .map_or(0, |at| now.saturating_duration_since(at).as_millis() as u64),
+            ms => ms,
+        };
         SessionStats {
             turns: s.turns.saturating_sub(b.turns),
             chains: s.chains.saturating_sub(b.chains),
@@ -1238,17 +1265,17 @@ impl App {
                 (Some(c), Some(b)) => Some((c - b).max(0.0)),
                 (c, _) => c,
             },
-            wall_ms: s.wall_ms.saturating_sub(b.wall_ms),
+            wall_ms,
             max_chain_len: s.max_chain_len,
         }
     }
 
     /// The Done card: the summary, then what this task spent and saved,
     /// and the files it changed, in a faint frame sized to its rows.
-    fn task_card(&mut self, summary: &str) {
+    fn task_card(&mut self, summary: &str, now: Instant) {
         let t = &self.theme;
         let g = t.glyphs;
-        let s = self.task_stats();
+        let s = self.task_stats(now);
         let w = self.usable();
         let muted = t.style(Role::Muted);
         let text = t.style(Role::Text);
@@ -1699,9 +1726,9 @@ impl App {
 
     /// Plain (non-interactive) mode: a whole line from stdin.
     pub fn on_line(&mut self, line: &str, now: Instant) {
-        // The bypass confirm takes only a whole `y` or `yes`. `n`, `no` or
-        // an empty line stay; any other line stays too and is then handled
-        // as typed, so a task is not lost.
+        // The bypass confirm takes only a whole `y` or `yes`. Anything else
+        // stays and is used up, except a `/command`, which then runs: a
+        // reply like "ok" must not become a task.
         if let Some(c) = &self.confirm {
             let from = c.from;
             let answer = line.trim().to_ascii_lowercase();
@@ -1712,7 +1739,7 @@ impl App {
                 return;
             }
             self.notice(NoticeLevel::Info, &format!("Stayed in {}.", from.ui_name()));
-            if matches!(answer.as_str(), "" | "n" | "no") {
+            if !line.trim_start().starts_with('/') {
                 return;
             }
         }
@@ -4125,6 +4152,7 @@ mod tests {
         assert!(!t.iter().any(|l| l.contains('╭') || l.contains('│')), "{t:#?}");
         assert!(t[0].contains("▲ prometheus 0.1.0"), "{t:#?}");
         assert!(t[1].contains("Opus 5.5"), "{t:#?}");
+        assert!(t[1].ends_with("/srv/code/tokenly (main)"), "{t:#?}");
         for l in &lines {
             assert!(l.width() <= a.usable(), "{:?}", l.plain_text());
         }
@@ -4151,8 +4179,8 @@ mod tests {
             "{t:#?}"
         );
 
-        // Without an explicit welcome (`--resume`, the demo), the session
-        // start still shows it once.
+        // Without an explicit welcome (the demo, or a caller that never
+        // calls it), the session start still shows it, once.
         let mut a = welcome_app(100, &Glyphs::UNICODE);
         let started = Event::SessionStarted {
             session_id: "s".into(),
@@ -4291,6 +4319,163 @@ mod tests {
             t.iter().any(|l| l.starts_with("│ Opus 5.5, subscription   41.7s")),
             "{t:#?}"
         );
+    }
+
+    #[test]
+    fn done_card_times_the_task_in_core_order() {
+        // Core sends TaskFinished before it adds the run's wall time, then
+        // StatsUpdated with it; the next task starts after that.
+        let mut a = sized(100, 30);
+        start_task(&mut a);
+        let stats = |turns: u32, wall_ms: u64| SessionStats {
+            turns,
+            turns_saved: 3,
+            wall_ms,
+            ..Default::default()
+        };
+        a.on_event(
+            Event::TaskFinished {
+                summary: "First".into(),
+                stats: stats(2, 0),
+            },
+            Instant::now() + Duration::from_secs(12),
+        );
+        let t = texts(&a.take_commits()).join("
+");
+        assert!(t.contains("12.0s"), "{t}");
+        a.on_event(
+            Event::StatsUpdated {
+                stats: stats(2, 12_000),
+            },
+            Instant::now(),
+        );
+
+        start_task(&mut a);
+        a.on_event(
+            Event::TaskFinished {
+                summary: "Second".into(),
+                stats: stats(4, 12_000),
+            },
+            Instant::now() + Duration::from_secs(7),
+        );
+        let t = texts(&a.take_commits()).join("
+");
+        assert!(t.contains("│ Second"), "{t}");
+        assert!(t.contains("7.0s"), "{t}");
+        assert!(!t.contains("12.0s") && !t.contains("19.0s"), "{t}");
+    }
+
+    #[test]
+    fn done_card_after_resume_counts_only_the_task() {
+        // A resumed session's totals arrive before the first task.
+        let mut a = sized(100, 30);
+        a.on_event(
+            Event::StatsUpdated {
+                stats: SessionStats {
+                    turns: 40,
+                    turns_saved: 90,
+                    chains: 30,
+                    clean_chains: 25,
+                    steps_run: 200,
+                    input_tokens: 4_000_000,
+                    wall_ms: 600_000,
+                    max_chain_len: 8,
+                    ..Default::default()
+                },
+            },
+            Instant::now(),
+        );
+        start_task(&mut a);
+        a.on_event(
+            Event::TaskFinished {
+                summary: "Fixed".into(),
+                stats: SessionStats {
+                    turns: 43,
+                    turns_saved: 95,
+                    chains: 32,
+                    clean_chains: 26,
+                    steps_run: 210,
+                    input_tokens: 4_050_000,
+                    wall_ms: 600_000,
+                    max_chain_len: 8,
+                    ..Default::default()
+                },
+            },
+            Instant::now() + Duration::from_secs(9),
+        );
+        let t = texts(&a.take_commits()).join("
+");
+        assert!(t.contains("3 model calls instead of 8   63% saved"), "{t}");
+        assert!(
+            t.contains("2 chains, 1 clean   10 steps   50.0k tokens   Opus 5.5, subscription   9.0s"),
+            "{t}"
+        );
+        assert!(!t.contains("43 model calls"), "{t}");
+        // Status row 2 keeps the session totals.
+        let live = live_at(&a, Instant::now());
+        let last = live.last().unwrap();
+        assert!(last.contains("calls 43") && last.contains("cap 8"), "{last}");
+    }
+
+    #[test]
+    fn done_card_lists_surprised_edits_that_stayed() {
+        use prometheus_protocol::{StepKind, StepStatus};
+        let mut a = sized(100, 30);
+        start_task(&mut a);
+        let now = Instant::now();
+        let chain: Chain = serde_json::from_str(
+            r#"{"steps":[
+                {"id":"s1","do":"edit","path":"src/kept.py","find":"x","replace":"y","expect":{"applied":1}},
+                {"id":"s2","do":"edit","path":"src/undone.py","find":"x","replace":"y","expect":{"applied":1}}]}"#,
+        )
+        .unwrap();
+        a.on_event(
+            Event::ChainParsed {
+                chain_id: "c1".into(),
+                chain,
+            },
+            now,
+        );
+        for id in ["s1", "s2"] {
+            a.on_event(
+                Event::StepFinished {
+                    chain_id: "c1".into(),
+                    report: step_report(id, StepKind::Edit, StepStatus::Surprised),
+                },
+                now,
+            );
+        }
+        a.on_event(
+            Event::ChainFinished {
+                report: ChainReport {
+                    chain_id: "c1".into(),
+                    note: String::new(),
+                    atomic: false,
+                    steps: vec![
+                        step_report("s1", StepKind::Edit, StepStatus::Surprised),
+                        step_report("s2", StepKind::Edit, StepStatus::RolledBack),
+                    ],
+                    outcome: ChainOutcome::Clean,
+                    duration_ms: 5,
+                    model_text: String::new(),
+                },
+            },
+            now,
+        );
+        a.on_event(
+            Event::TaskFinished {
+                summary: "Partly".into(),
+                stats: finished_stats(),
+            },
+            now,
+        );
+        let t = texts(&a.take_commits());
+        let row = t
+            .iter()
+            .find(|l| l.starts_with("│ changed"))
+            .unwrap_or_else(|| panic!("{t:#?}"));
+        assert!(row.starts_with("│ changed  src/kept.py"), "{row}");
+        assert!(!row.contains("undone.py"), "{row}");
     }
 
     #[test]
@@ -4630,14 +4815,23 @@ mod tests {
         assert!(t.contains("including steps that cannot be undone"), "{t}");
         assert!(t.contains("Type yes to switch"), "{t}");
 
-        // A line that is not an answer stays in auto and is still sent.
-        a.on_line("yellow paint everywhere", now);
-        assert_eq!(a.mode(), Auto);
-        assert_eq!(
-            rx.try_recv().unwrap(),
-            UserInput::Text("yellow paint everywhere".into())
-        );
-        assert!(texts(&a.take_commits()).join("\n").contains("Stayed in auto"));
+        // A line that is not an answer stays in auto and is used up: a
+        // reply is never sent as a task.
+        for reply in ["yellow paint everywhere", "ok", "Yes please"] {
+            a.on_line(reply, now);
+            assert_eq!(a.mode(), Auto, "{reply}");
+            assert!(rx.try_recv().is_err(), "{reply} was sent");
+            assert!(
+                texts(&a.take_commits()).join("\n").contains("Stayed in auto"),
+                "{reply}"
+            );
+            a.on_line("/mode bypass", now);
+        }
+        // A command stays in auto and then runs.
+        a.on_line("/mode ask", now);
+        assert_eq!(a.mode(), Ask);
+        a.on_line("/mode auto", now);
+        a.take_commits();
 
         // `n` stays and is not sent anywhere.
         a.on_line("/mode bypass", now);
