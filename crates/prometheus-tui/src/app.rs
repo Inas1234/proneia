@@ -720,6 +720,10 @@ impl App {
             }
             left.extend(wrap(&v, ww, &key("cwd"), &indent(8)));
         }
+        if !self.info.instructions.is_empty() {
+            let v = Line::styled(sanitize(&self.info.instructions.join(", ")), text);
+            left.extend(wrap(&v, ww, &key("rules"), &indent(8)));
+        }
         if self.cap > 0 {
             let v = Line::styled(format!("up to {} steps per model call", self.cap), text);
             left.extend(wrap(&v, ww, &key("chain"), &indent(8)));
@@ -3282,6 +3286,7 @@ mod tests {
             branch: Some("main".into()),
             context_window: Some(200_000),
             last_task: None,
+            instructions: Vec::new(),
         }
     }
 
@@ -4388,9 +4393,19 @@ mod tests {
         assert!(!all.contains("Last session here"), "{all}");
         assert!(all.contains("Opus 5.5") && all.contains("(main)"), "{all}");
         assert!(all.contains("up to 6 steps per model call"), "{all}");
+        assert!(!all.contains("rules"), "no instruction files, no row: {all}");
         for l in &lines {
             assert_eq!(l.width(), a.usable(), "{:?}", l.plain_text());
         }
+
+        let mut a = welcome_app(70, &Glyphs::UNICODE);
+        a.set_session_info(crate::SessionInfo {
+            instructions: vec!["~/.prometheus/AGENTS.md".into(), "CLAUDE.md".into()],
+            ..info()
+        });
+        a.welcome();
+        let all = texts(&a.take_commits()).join("\n");
+        assert!(all.contains("rules  ~/.prometheus/AGENTS.md, CLAUDE.md"), "{all}");
 
         let mut a = welcome_app(45, &Glyphs::UNICODE);
         a.welcome();

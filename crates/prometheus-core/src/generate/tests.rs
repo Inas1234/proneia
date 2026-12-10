@@ -675,6 +675,7 @@ fn the_prompt_lists_the_tool_and_its_guidance() {
         extension_prompts: &ext,
         repo_map: None,
         notes: None,
+        instructions: &[],
     });
     assert!(prompt.contains("| `generate` | `contract`, `parts`, optional `path`, optional `template` | yes | required |"), "{prompt}");
     assert!(prompt.contains("## From extension `generate`"), "{prompt}");

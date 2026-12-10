@@ -66,6 +66,8 @@ pub fn bench_settings(loaded: &Settings, arm: Arm, limits: &Limits) -> Settings 
         baseline: arm == Arm::Baseline,
         max_turns: limits.max_calls,
         generate: loaded.agent.generate,
+        // A user-level AGENTS.md would differ between machines.
+        project_instructions: false,
         ..AgentOptions::default()
     };
     Settings { config, agent, model_set: true }
@@ -377,7 +379,7 @@ mod tests {
         assert_eq!(s.config, want);
         assert_eq!(
             s.agent,
-            prometheus_core::AgentOptions { baseline: false, max_turns: 7, ..Default::default() }
+            prometheus_core::AgentOptions { baseline: false, max_turns: 7, project_instructions: false, ..Default::default() }
         );
         assert!(bench_settings(&loaded, Arm::Baseline, &limits).agent.baseline);
         let mut on = loaded.clone();

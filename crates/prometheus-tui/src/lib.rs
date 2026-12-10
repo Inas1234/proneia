@@ -78,6 +78,9 @@ pub struct SessionInfo {
     /// Context window of the model in tokens, when known.
     pub context_window: Option<u32>,
     pub last_task: Option<LastTask>,
+    /// Instruction files in the system prompt, user-level first, e.g.
+    /// `~/.prometheus/AGENTS.md`, `CLAUDE.md`.
+    pub instructions: Vec<String>,
 }
 
 /// The last task finished in this workspace, from a previous session.

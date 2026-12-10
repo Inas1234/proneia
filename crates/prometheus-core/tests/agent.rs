@@ -1935,3 +1935,24 @@ async fn invalid_streamed_input_takes_the_repair_path() {
     assert!(txt.contains("could not be used as a chain") && is_error, "{txt}");
     assert_eq!(runner.inner.ids(), vec!["c2"]);
 }
+
+#[test]
+fn instruction_files_are_in_the_prompt_unless_turned_off() {
+    let env = env();
+    std::fs::write(env.home.path().join("AGENTS.md"), "User: answer tersely.").unwrap();
+    std::fs::write(env.ws.path().join("CLAUDE.md"), "Project: test with `pytest -q`.").unwrap();
+    let model = MockModel::new(Tier::Tool, vec![]);
+    let runner = MockRunner::new(vec![]);
+    let agent = builder(&env, Config::default(), &model, &runner).build().unwrap();
+    let p = agent.system_prompt();
+    let (u, pr) = (p.find("User: answer tersely.").expect("user file"), p.find("Project: test with").expect("project file"));
+    assert!(u < pr, "user-level first");
+    assert!(p.contains("### `CLAUDE.md` (this project)"), "{p}");
+
+    let off = builder(&env, Config::default(), &model, &runner)
+        .options(prometheus_core::AgentOptions { project_instructions: false, ..Default::default() })
+        .build()
+        .unwrap();
+    assert!(!off.system_prompt().contains("## Instruction files"));
+    assert!(!off.system_prompt().contains("answer tersely"));
+}

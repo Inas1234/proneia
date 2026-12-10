@@ -12,6 +12,7 @@ pub mod adaptive;
 pub mod agent;
 pub mod config;
 pub mod generate;
+pub mod instructions;
 pub mod masking;
 pub mod meter;
 pub mod notes;

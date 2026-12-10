@@ -22,6 +22,7 @@ use toml::{Table, Value};
 /// max_turns = 100        # model calls per `run` before giving control back
 /// max_output_tokens = 32000  # default: the model's own (64000 for current Claude)
 /// generate = false       # offer the parallel `generate` step (when the model supports it)
+/// project_instructions = true  # read AGENTS.md (or CLAUDE.md) and ~/.prometheus/AGENTS.md
 /// ```
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AgentOptions {
@@ -37,6 +38,10 @@ pub struct AgentOptions {
     /// its prompt section made run-ahead split one chain into two.
     #[serde(default = "yes")]
     pub generate: bool,
+    /// Put the instruction files in the system prompt (see
+    /// [`crate::instructions`]). On by default.
+    #[serde(default = "yes")]
+    pub project_instructions: bool,
 }
 
 fn yes() -> bool {
@@ -50,6 +55,7 @@ impl Default for AgentOptions {
             max_turns: 100,
             max_output_tokens: None,
             generate: false,
+            project_instructions: true,
         }
     }
 }
@@ -137,6 +143,11 @@ fn agent_options(t: &Table) -> Result<AgentOptions> {
             o.generate = v
                 .as_bool()
                 .context("agent.generate must be true or false")?;
+        }
+        if let Some(v) = agent.get("project_instructions") {
+            o.project_instructions = v
+                .as_bool()
+                .context("agent.project_instructions must be true or false")?;
         }
     }
     Ok(o)
@@ -341,6 +352,17 @@ generate = 1
 ");
         let err = load_settings_from(None, ws.path()).unwrap_err();
         assert!(format!("{err:#}").contains("agent.generate"));
+    }
+
+    #[test]
+    fn project_instructions_are_on_by_default_and_can_be_turned_off() {
+        let ws = tempfile::tempdir().unwrap();
+        assert!(load_settings_from(None, ws.path()).unwrap().agent.project_instructions);
+        write(&ws.path().join(".prometheus/config.toml"), "[agent]\nproject_instructions = false\n");
+        assert!(!load_settings_from(None, ws.path()).unwrap().agent.project_instructions);
+        write(&ws.path().join(".prometheus/config.toml"), "[agent]\nproject_instructions = \"no\"\n");
+        let err = load_settings_from(None, ws.path()).unwrap_err();
+        assert!(format!("{err:#}").contains("agent.project_instructions"));
     }
 
     #[test]

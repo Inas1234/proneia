@@ -247,6 +247,7 @@ async fn script(p: &mut Player<'_>) -> Play {
             baseline: 11,
             age: "yesterday".into(),
         }),
+        instructions: vec!["AGENTS.md".into()],
     });
     p.tui.set_cap(6);
     p.tui.welcome();

@@ -1,11 +1,12 @@
-//! What the welcome card and status rows show: model, route, cwd, git branch
-//! and the last finished task in this workspace.
+//! What the welcome card and status rows show: model, route, cwd, git branch,
+//! instruction files and the last finished task in this workspace.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use prometheus_core::instructions::{MAX_INSTRUCTION_BYTES, find_instruction_files, load_instructions};
 use prometheus_core::session::{SessionRecord, list_sessions, read_records, session_path};
-use prometheus_core::{Agent, Settings};
+use prometheus_core::{Agent, Settings, prometheus_home};
 use prometheus_models::display::{display_name, route_label};
 use prometheus_protocol::Event;
 use prometheus_tui::{LastTask, SessionInfo};
@@ -114,7 +115,48 @@ pub fn session_info(
         branch: git_branch(workspace),
         context_window: model.as_ref().map(|m| m.context_window()),
         last_task: last_task.cloned(),
+        instructions: instruction_labels(settings, prometheus_home().as_deref(), workspace),
     }
+}
+
+/// Labels of the instruction files a new session puts in its prompt,
+/// user-level first. Only looks at file sizes, so it is cheap to refresh.
+pub fn instruction_labels(settings: &Settings, home: Option<&Path>, workspace: &Path) -> Vec<String> {
+    if !settings.agent.project_instructions {
+        return Vec::new();
+    }
+    find_instruction_files(home, workspace)
+        .into_iter()
+        .filter(|f| f.bytes > 0)
+        .map(|f| f.label)
+        .collect()
+}
+
+/// The `instructions` line of `prometheus status`.
+pub fn instructions_status(settings: &Settings, home: Option<&Path>, workspace: &Path) -> String {
+    if !settings.agent.project_instructions {
+        return "off (agent.project_instructions = false)".into();
+    }
+    let loaded = load_instructions(home, workspace, MAX_INSTRUCTION_BYTES);
+    if loaded.is_empty() {
+        return "none (add AGENTS.md or CLAUDE.md to the workspace)".into();
+    }
+    loaded
+        .iter()
+        .map(|i| {
+            if i.truncated {
+                format!(
+                    "{} (cut to {} of {} bytes)",
+                    i.file.label,
+                    i.text.len(),
+                    i.file.bytes
+                )
+            } else {
+                i.file.label.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 #[cfg(test)]
@@ -194,5 +236,33 @@ mod tests {
         assert_eq!(age_label(7200), "2 hours ago");
         assert_eq!(age_label(90_000), "yesterday");
         assert_eq!(age_label(3 * 86_400), "3 days ago");
+    }
+
+    #[test]
+    fn instruction_files_in_status_and_welcome() {
+        let mut settings = Settings {
+            config: prometheus_protocol::Config::default(),
+            agent: prometheus_core::AgentOptions::default(),
+            model_set: false,
+        };
+        let home = tempfile::tempdir().unwrap();
+        let ws = tempfile::tempdir().unwrap();
+        let none = instructions_status(&settings, Some(home.path()), ws.path());
+        assert!(none.starts_with("none"), "{none}");
+        assert!(instruction_labels(&settings, Some(home.path()), ws.path()).is_empty());
+
+        std::fs::write(home.path().join("AGENTS.md"), "user").unwrap();
+        std::fs::write(ws.path().join("CLAUDE.md"), "x".repeat(MAX_INSTRUCTION_BYTES + 10)).unwrap();
+        let s = instructions_status(&settings, Some(home.path()), ws.path());
+        let labels = instruction_labels(&settings, Some(home.path()), ws.path());
+        assert_eq!(labels.len(), 2, "{labels:?}");
+        assert!(labels[0].ends_with("AGENTS.md"), "user-level first: {labels:?}");
+        assert_eq!(labels[1], "CLAUDE.md");
+        let cut = format!("CLAUDE.md (cut to {} of {} bytes)", MAX_INSTRUCTION_BYTES - 4, MAX_INSTRUCTION_BYTES + 10);
+        assert_eq!(s, format!("{}, {cut}", labels[0]));
+
+        settings.agent.project_instructions = false;
+        assert!(instructions_status(&settings, Some(home.path()), ws.path()).starts_with("off"));
+        assert!(instruction_labels(&settings, Some(home.path()), ws.path()).is_empty());
     }
 }

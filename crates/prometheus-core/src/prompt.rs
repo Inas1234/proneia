@@ -1,6 +1,7 @@
 //! The stable system prefix: `prompts/system.md` rendered once per session
 //! with the protocol, the current chain cap, extension tools/predicates, the
-//! repo map and the workspace notes. Rendered once and reused byte for byte,
+//! instruction files (`AGENTS.md`), the repo map and the workspace notes.
+//! Rendered once and reused byte for byte,
 //! so the provider's prefix cache hits on every turn.
 
 use std::collections::BTreeMap;
@@ -8,6 +9,8 @@ use std::path::Path;
 use std::process::Command;
 
 use prometheus_protocol::{Config, PredicateSpec, SideEffect, Tier, ToolSpec};
+
+use crate::instructions::{Instructions, instructions_section};
 
 /// The template, embedded at compile time.
 pub const SYSTEM_TEMPLATE: &str = include_str!("../prompts/system.md");
@@ -30,6 +33,8 @@ pub struct PromptInputs<'a> {
     pub extension_prompts: &'a [(String, String)],
     pub repo_map: Option<&'a str>,
     pub notes: Option<&'a str>,
+    /// `AGENTS.md` / `CLAUDE.md`, user-level first; empty for none.
+    pub instructions: &'a [Instructions],
 }
 
 pub fn render_system_prompt(p: &PromptInputs<'_>) -> String {
@@ -64,6 +69,12 @@ pub fn render_system_prompt(p: &PromptInputs<'_>) -> String {
     for (k, v) in &vars {
         out = out.replace(k, v);
     }
+    // Last, so text in the files is never taken for a placeholder. It sits
+    // after the fixed template, so the cached prefix is the same either way.
+    out = out.replace(
+        "{{instructions_section}}",
+        &instructions_section(p.instructions),
+    );
     let mut out = out.trim_end().to_string();
     out.push('\n');
     out
@@ -497,6 +508,7 @@ mod tests {
             extension_prompts: &[],
             repo_map: None,
             notes: None,
+            instructions: &[],
         }
     }
 
@@ -612,6 +624,37 @@ mod tests {
         assert!(a.contains("got exit 101"));
         assert!(a.contains("exactly one step per chain"));
         assert!(a.contains("```json block"));
+    }
+
+    #[test]
+    fn instruction_files_go_after_the_fixed_template_and_before_the_notes() {
+        use crate::instructions::{InstructionFile, Scope};
+        let config = Config::default();
+        let ins = vec![Instructions {
+            file: InstructionFile {
+                scope: Scope::Project,
+                path: "/ws/AGENTS.md".into(),
+                label: "AGENTS.md".into(),
+                bytes: 30,
+            },
+            text: "Build with `just build`. {{workspace}}".into(),
+            truncated: false,
+        }];
+        let base = inputs(Path::new("/ws"), &config, Tier::Tool, 8);
+        let without = render_system_prompt(&PromptInputs {
+            notes: Some("- an old surprise"),
+            ..base
+        });
+        let with = render_system_prompt(&PromptInputs {
+            notes: Some("- an old surprise"),
+            instructions: &ins,
+            ..inputs(Path::new("/ws"), &config, Tier::Tool, 8)
+        });
+        assert!(!without.contains("## Instruction files"));
+        let at = with.find("\n## Instruction files").expect("section");
+        assert_eq!(&with[..at], &without[..at], "the fixed part is unchanged");
+        assert!(at < with.find("## Notes from earlier sessions").unwrap());
+        assert!(with.contains("### `AGENTS.md` (this project)\n\nBuild with `just build`. {{workspace}}"), "file text is not templated");
     }
 
     #[test]

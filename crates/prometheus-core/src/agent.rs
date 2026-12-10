@@ -29,6 +29,7 @@ use crate::config::{AgentOptions, Settings, prometheus_home};
 use crate::masking::{KEEP_RECENT, estimate_tokens, mask_old_outputs};
 use crate::meter::UsageMeter;
 use crate::notes::{append_note, surprise_note};
+use crate::instructions::{Instructions, MAX_INSTRUCTION_BYTES, load_instructions};
 use crate::prompt::{PromptInputs, REPO_MAP_LINES, load_notes, render_system_prompt, repo_map};
 use crate::session::{SessionHeader, SessionLog, SessionRecord, read_records, session_path};
 use crate::stream::StepExtractor;
@@ -219,8 +220,13 @@ impl AgentBuilder {
 
     /// A new session.
     pub fn build(self) -> Result<Agent> {
+        let instructions = if self.options.project_instructions {
+            load_instructions(self.home.as_deref(), &absolute(&self.workspace), MAX_INSTRUCTION_BYTES)
+        } else {
+            Vec::new()
+        };
         let mut agent = self.assemble(None)?;
-        agent.system = agent.render_prompt();
+        agent.system = agent.render_prompt(&instructions);
         Ok(agent)
     }
 
@@ -496,7 +502,7 @@ impl Agent {
         Ok(())
     }
 
-    fn render_prompt(&self) -> String {
+    fn render_prompt(&self, instructions: &[Instructions]) -> String {
         let tools: Vec<_> = self.extensions.iter().flat_map(|e| e.tools()).collect();
         let predicates: Vec<_> = self
             .extensions
@@ -528,6 +534,7 @@ impl Agent {
             extension_prompts: &ext_prompts,
             repo_map: map.as_deref(),
             notes: notes.as_deref(),
+            instructions,
         })
     }
 

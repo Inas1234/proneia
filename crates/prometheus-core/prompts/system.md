@@ -171,4 +171,4 @@ not run: s4
 ### Example 3: a clean chain
 
 Every step passes, the harness replies `chain c3: 4/4 steps as expected (edit s1, shell s2, shell s3, finish s4)`, and the task is done. That was four steps in one model call, where a one-action-per-turn agent would have needed four calls. Clean chains like this are the goal: long where you can predict the outcome, and short where you must look first.
-{{notes_section}}{{repo_map_section}}{{extensions_section}}{{append_section}}
+{{instructions_section}}{{notes_section}}{{repo_map_section}}{{extensions_section}}{{append_section}}

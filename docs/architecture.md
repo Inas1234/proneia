@@ -124,7 +124,9 @@ model is done.
 | `~/.prometheus/config.toml` | global config |
 | `~/.prometheus/auth.json` | stored API keys (owner-only permissions) |
 | `~/.prometheus/models.json` | learned adaptive chain length per model |
+| `~/.prometheus/AGENTS.md` | optional instructions for every project; in the system prompt before the project's |
 | `<ws>/.prometheus/config.toml` | project config (overrides global) |
+| `<ws>/AGENTS.md`, else `<ws>/CLAUDE.md` | project instructions in the system prompt (40 KB cap with the user file; `agent.project_instructions = false` turns both off) |
 | `<ws>/.prometheus/notes.md` | one line per surprise; loaded into the stable prefix |
 | `<ws>/.prometheus/logs/<chain>-<step>.log` | full step output |
 | `<ws>/.prometheus/sessions/<id>.jsonl` | event log, used for resume and replay |

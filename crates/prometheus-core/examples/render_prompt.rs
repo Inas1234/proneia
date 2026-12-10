@@ -24,6 +24,11 @@ fn main() -> anyhow::Result<()> {
         .unwrap_or(config.chain.initial_max);
     let map = repo_map(&ws, REPO_MAP_LINES);
     let notes = load_notes(&ws);
+    let instructions = prometheus_core::instructions::load_instructions(
+        prometheus_core::prometheus_home().as_deref(),
+        &ws,
+        prometheus_core::instructions::MAX_INSTRUCTION_BYTES,
+    );
     print!(
         "{}",
         render_system_prompt(&PromptInputs {
@@ -36,6 +41,7 @@ fn main() -> anyhow::Result<()> {
             extension_prompts: &[],
             repo_map: map.as_deref(),
             notes: notes.as_deref(),
+            instructions: &instructions,
         })
     );
     Ok(())

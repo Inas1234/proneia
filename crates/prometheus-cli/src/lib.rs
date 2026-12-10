@@ -1088,6 +1088,10 @@ async fn status(cli: &Cli, workspace: &Path) -> Result<()> {
         println!("{:<11} {}", p, if have { "API key found" } else { "no API key" });
     }
     println!("safety      {:?}", s.config.safety.mode);
+    println!(
+        "instructions {}",
+        session_info::instructions_status(&s, prometheus_core::prometheus_home().as_deref(), workspace)
+    );
     println!("plugins     {}", s.config.plugins.iter().filter(|p| p.enabled).map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "));
     Ok(())
 }
