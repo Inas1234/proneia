@@ -1736,3 +1736,123 @@ async fn mode_switched_to_ask_mid_stream_undoes_and_asks() {
     assert_eq!(read(&p.join("b.txt")), "bee\n");
     ex.end_task().await.unwrap();
 }
+
+#[tokio::test]
+async fn multi_edit_applies_every_pair_in_one_step() {
+    let d = repo();
+    let p = d.path();
+    write(
+        &p.join("page.html"),
+        "<h1>Old</h1>\n<p>a</p>\n<p>a</p>\n<footer>2025</footer>\n",
+    );
+    let ex = executor(p, config(), vec![]);
+    ex.begin_task("t").await.unwrap();
+    let ev = Events::default();
+    // `applied: 1` out of single-edit habit still passes: pairs are counted.
+    let r = run(
+        &ex,
+        chain(
+            r#"{"steps":[{"id":"s1","do":"edit","path":"page.html","edits":[
+                {"find":"<h1>Old</h1>","replace":"<h1>New</h1>"},
+                {"find":"<p>a</p>","replace":"<p>b</p>","all":true},
+                {"find":"2025","replace":"2026"}],
+               "expect":{"applied":1}}]}"#,
+        ),
+        &ev,
+    )
+    .await;
+    assert_eq!(r.outcome, ChainOutcome::Clean, "{}", r.model_text);
+    assert_eq!(
+        read(&p.join("page.html")),
+        "<h1>New</h1>\n<p>b</p>\n<p>b</p>\n<footer>2026</footer>\n"
+    );
+    let shown = &r.steps[0].output.as_ref().unwrap().shown;
+    assert!(
+        shown.contains("applied 3 edits to page.html (4 replacements"),
+        "{shown}"
+    );
+    assert_eq!(r.steps[0].summary, "edit page.html (3 changes)");
+    ex.end_task().await.unwrap();
+}
+
+#[tokio::test]
+async fn multi_edit_with_a_missing_pair_changes_nothing() {
+    let d = repo();
+    let p = d.path();
+    let before = "fn main() {\n    let total = 0;\n    println!(\"{total}\");\n}\n";
+    write(&p.join("main.rs"), before);
+    let ex = executor(p, config(), vec![]);
+    ex.begin_task("t").await.unwrap();
+    let r = run(
+        &ex,
+        chain(
+            r#"{"steps":[{"id":"s1","do":"edit","path":"main.rs","edits":[
+                {"find":"fn main()","replace":"fn start()"},
+                {"find":"    let totl = 0;","replace":"    let total = 1;"}],
+               "expect":{"applied":1}},
+              {"id":"s2","do":"shell","cmd":"echo hi","expect":{"exit":0}}]}"#,
+        ),
+        &Events::default(),
+    )
+    .await;
+    assert_eq!(
+        statuses(&r),
+        vec![StepStatus::Surprised, StepStatus::Skipped]
+    );
+    assert_eq!(read(&p.join("main.rs")), before);
+    let t = &r.model_text;
+    assert!(
+        t.contains("SURPRISE in chain c1 at s1 (edit: main.rs)"),
+        "{t}"
+    );
+    assert!(t.contains("expected: applied 2"), "{t}");
+    assert!(
+        t.contains(
+            "got:      pair 2 of 2 (\"let totl = 0;\") matched 0 times; main.rs left unchanged"
+        ),
+        "{t}"
+    );
+    assert!(t.contains("the most similar is line 2"), "{t}");
+    // Shown as on disk (pair 1 was not written), indentation kept.
+    assert!(t.contains("1\tfn main() {\n  2\t    let total = 0;"), "{t}");
+    ex.end_task().await.unwrap();
+}
+
+#[tokio::test]
+async fn large_write_over_an_existing_file_reports_what_changed() {
+    let d = repo();
+    let p = d.path();
+    let old: String = (0..1000)
+        .map(|i| format!("<p>paragraph {i}</p>\n"))
+        .collect();
+    write(&p.join("index.html"), &old);
+    let new = old.replace("<p>paragraph 7</p>", "<p>changed</p>");
+    let ex = executor(p, config(), vec![]);
+    ex.begin_task("t").await.unwrap();
+    let step = serde_json::json!({"steps": [
+        {"id": "s1", "do": "write", "path": "index.html", "content": new, "expect": {"file_exists": true}},
+        {"id": "s2", "do": "write", "path": "small.txt", "content": "x\n", "expect": {"file_exists": true}}
+    ]});
+    let r = run(
+        &ex,
+        serde_json::from_value(step).unwrap(),
+        &Events::default(),
+    )
+    .await;
+    assert_eq!(r.outcome, ChainOutcome::Clean, "{}", r.model_text);
+    assert_eq!(read(&p.join("index.html")), new);
+    let shown = &r.steps[0].output.as_ref().unwrap().shown;
+    assert!(
+        shown.contains("2 changed; rewrote 20 KB, 99% unchanged"),
+        "{shown}"
+    );
+    let t = &r.model_text;
+    assert!(
+        t.contains(
+            "note: s1 write rewrote index.html in full (20 KB) though 99% of it was unchanged"
+        ),
+        "{t}"
+    );
+    assert!(!t.contains("small.txt"), "{t}");
+    ex.end_task().await.unwrap();
+}

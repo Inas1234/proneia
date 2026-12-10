@@ -153,6 +153,72 @@ async fn chain_surprise_rollback_and_finish() {
     assert!(git(&ws, &["for-each-ref", "refs/prometheus"]).trim().is_empty());
 }
 
+/// Multi-edit through the whole loop: a pair that misses changes nothing
+/// and is reported; a large rewrite is called out to the model; a
+/// multi-edit with no `expect` gets the standard one and applies.
+#[tokio::test(flavor = "multi_thread")]
+async fn multi_edit_and_large_rewrite_report() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ws = tmp.path().to_path_buf();
+    let home = tempfile::tempdir().unwrap();
+    git(&ws, &["init", "-q", "-b", "main"]);
+    git(&ws, &["config", "user.email", "t@example.com"]);
+    git(&ws, &["config", "user.name", "t"]);
+    let page: String = (0..600).map(|i| format!("<p>item {i}</p>\n")).collect();
+    std::fs::write(ws.join("index.html"), format!("<h1>Shop</h1>\n{page}")).unwrap();
+    git(&ws, &["add", "."]);
+    git(&ws, &["commit", "-qm", "init"]);
+
+    let model = Arc::new(Scripted {
+        replies: Mutex::new(vec![
+            json!({"steps": [
+                {"id": "s1", "do": "edit", "path": "index.html", "edits": [
+                    {"find": "<h1>Shop</h1>", "replace": "<h1>Store</h1>"},
+                    {"find": "<p>item 9999</p>", "replace": ""}]},
+                {"id": "s2", "do": "finish", "summary": "never"}
+            ]}),
+            json!({"steps": [
+                {"id": "s1", "do": "write", "path": "index.html",
+                 "content": format!("<h1>Store</h1>\n{page}")},
+                {"id": "s2", "do": "edit", "path": "index.html", "edits": [
+                    {"find": "<p>item 1</p>", "replace": "<p>first</p>"},
+                    {"find": "</p>", "replace": "</p> ", "all": true}]},
+                {"id": "s3", "do": "shell", "cmd": "grep -c first index.html", "expect": {"exit": 0, "contains": "1"}}
+            ]}),
+            json!({"steps": [{"id": "s1", "do": "finish", "summary": "renamed"}]}),
+        ]),
+        seen: Mutex::new(Vec::new()),
+    });
+    let mut config = Config::default();
+    config.safety.mode = PermissionMode::Autonomous;
+    let checkpoints = Arc::new(GitCheckpoints::new(&ws));
+    let executor = Arc::new(
+        Executor::new(&ws, config.clone(), Arc::new(BuiltinChecker::new()), checkpoints.clone(), vec![]).unwrap(),
+    );
+    let mut agent = AgentBuilder::new(config, model.clone(), executor)
+        .workspace(&ws)
+        .checkpoints(checkpoints)
+        .home(Some(home.path().to_path_buf()))
+        .parser(prometheus_models::parse::extract_chain_json)
+        .build()
+        .unwrap();
+    let outcome = agent.run("rename the shop", &|_: Event| {}, &AutoApprove, &Cancel::new()).await.unwrap();
+    assert!(matches!(outcome, RunOutcome::Finished { .. }), "{outcome:?}");
+
+    let seen = model.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 2);
+    assert!(seen[0].contains("SURPRISE in chain") && seen[0].contains("(edit: index.html)"), "{}", seen[0]);
+    assert!(seen[0].contains("expected: applied 2"), "{}", seen[0]);
+    assert!(seen[0].contains("pair 2 of 2 (\"<p>item 9999</p>\") matched 0 times"), "{}", seen[0]);
+    assert!(seen[1].contains("3/3 steps as expected"), "{}", seen[1]);
+    assert!(seen[1].contains("note: s1 write rewrote index.html in full"), "{}", seen[1]);
+    assert!(seen[1].contains("% of it was unchanged"), "{}", seen[1]);
+
+    let text = std::fs::read_to_string(ws.join("index.html")).unwrap();
+    assert!(text.starts_with("<h1>Store</h1>\n<p>item 0</p> \n<p>first</p> \n"), "{}", &text[..80]);
+    agent.end_session().await.unwrap();
+}
+
 /// The comparison-run setup: the workspace is a plain folder inside an
 /// enclosing git repository, sessions are persisted, and a surprise restores
 /// the workspace. The restore must leave the open session log alone, so every

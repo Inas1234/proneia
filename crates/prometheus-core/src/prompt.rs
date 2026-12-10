@@ -575,8 +575,8 @@ mod tests {
             n += 1;
         }
         assert_eq!(
-            n, 3,
-            "observe chain, surprise chain, and the clean follow-up chain"
+            n, 4,
+            "multi-edit, observe chain, surprise chain, and the clean follow-up chain"
         );
     }
 
