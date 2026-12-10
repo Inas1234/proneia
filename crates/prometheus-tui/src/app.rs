@@ -898,6 +898,15 @@ impl App {
                     c.edit_located(&step_id, line);
                 }
             }
+            Event::WriteLocated {
+                chain_id,
+                step_id,
+                exists,
+            } => {
+                if let Some(c) = self.chain_for(&chain_id) {
+                    c.write_located(&step_id, exists);
+                }
+            }
             // The mode is read from the shared cell when drawing.
             Event::PermissionModeChanged { .. } => {}
             Event::TurnStarted { turn } => {

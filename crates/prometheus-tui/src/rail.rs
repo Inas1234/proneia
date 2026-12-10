@@ -105,8 +105,10 @@ pub struct StepView {
     pub diff: Option<EditDiff>,
     /// File line of the edit's first `find` line, once the executor found it.
     pub line: Option<u32>,
-    /// `new file, 3 lines` for a `write` step.
-    pub write_info: Option<String>,
+    /// Line count of a `write` step's content.
+    pub write_lines: Option<usize>,
+    /// Whether a `write` step's target exists, once the executor checked.
+    pub write_exists: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -251,6 +253,13 @@ impl ChainView {
     pub fn edit_located(&mut self, step_id: &str, line: u32) {
         if let Some(s) = self.step_mut(step_id) {
             s.line = Some(line);
+        }
+    }
+
+    /// The executor checked whether a write step's target exists.
+    pub fn write_located(&mut self, step_id: &str, exists: bool) {
+        if let Some(s) = self.step_mut(step_id) {
+            s.write_exists = Some(exists);
         }
     }
 
@@ -447,8 +456,8 @@ impl ChainView {
 
         if !out_of_play {
             lines.extend(s.diff_rows(cols, theme));
-            if let Some(info) = &s.write_info {
-                lines.push(rail(theme, cols.prefix).push(info.clone(), theme.style(Role::Muted)));
+            if let Some(info) = s.write_info() {
+                lines.push(rail(theme, cols.prefix).push(info, theme.style(Role::Muted)));
             }
         }
 
@@ -736,14 +745,24 @@ impl StepView {
                 _ => None,
             },
             line: None,
-            write_info: match &step.action {
-                Action::Write { content, .. } => {
-                    let n = content.lines().count();
-                    Some(format!("new file, {n} line{}", if n == 1 { "" } else { "s" }))
-                }
+            write_lines: match &step.action {
+                Action::Write { content, .. } => Some(content.lines().count()),
                 _ => None,
             },
+            write_exists: None,
         }
+    }
+
+    /// `new file, 3 lines` or `overwrites, 3 lines` under a `write` step;
+    /// `writes 3 lines` until the executor says whether the file exists.
+    pub fn write_info(&self) -> Option<String> {
+        let n = self.write_lines?;
+        let lines = format!("{n} line{}", if n == 1 { "" } else { "s" });
+        Some(match self.write_exists {
+            Some(true) => format!("overwrites, {lines}"),
+            Some(false) => format!("new file, {lines}"),
+            None => format!("writes {lines}"),
+        })
     }
 
     /// The diff under an edit step: context, removals, additions, capped.
@@ -765,18 +784,30 @@ impl StepView {
             let num = first.map(|l| l + (before_n - keep_b + j) as u32);
             rows.push((num, Sign::Ctx, t));
         }
-        for (i, t) in d.removed.iter().enumerate() {
+        let keep_a = d.context_after.len().min(DIFF_CONTEXT);
+        let (rm, ad) = (d.removed.len(), d.added.len());
+        if rm + ad == 0 {
+            return Vec::new();
+        }
+        let total = keep_b + rm + ad + keep_a;
+        // Over the cap, trailing context goes first, then removals and
+        // additions share what is left, so neither side disappears.
+        let (show_rm, show_ad, show_a) = if total <= DIFF_MAX_LINES {
+            (rm, ad, keep_a)
+        } else {
+            let budget = DIFF_MAX_LINES - keep_b;
+            let show_rm = rm.min((budget / 2).max(budget.saturating_sub(ad)));
+            (show_rm, ad.min(budget - show_rm), 0)
+        };
+        for (i, t) in d.removed.iter().take(show_rm).enumerate() {
             rows.push((n0.map(|n| n + i as u32), Sign::Del, t));
         }
-        for (i, t) in d.added.iter().enumerate() {
+        for (i, t) in d.added.iter().take(show_ad).enumerate() {
             rows.push((n0.map(|n| n + i as u32), Sign::Add, t));
         }
-        for (j, t) in d.context_after.iter().take(DIFF_CONTEXT).enumerate() {
-            let num = n0.map(|n| n + (d.removed.len() + j) as u32);
+        for (j, t) in d.context_after.iter().take(show_a).enumerate() {
+            let num = n0.map(|n| n + (rm + j) as u32);
             rows.push((num, Sign::Ctx, t));
-        }
-        if rows.iter().all(|(_, s, _)| matches!(s, Sign::Ctx)) {
-            return Vec::new();
         }
         let nw = rows
             .iter()
@@ -785,9 +816,9 @@ impl StepView {
             .unwrap_or(0);
         let num_w = if nw > 0 { nw + 1 } else { 0 };
         let room = cols.avail.saturating_sub(cols.prefix + num_w + 2);
-        let total = rows.len();
+        let hidden = total - rows.len();
         let mut out = Vec::new();
-        for (num, sign, text) in rows.into_iter().take(DIFF_MAX_LINES) {
+        for (num, sign, text) in rows {
             let (sg, role) = match sign {
                 Sign::Ctx => (" ", Role::Muted),
                 Sign::Del => (g.diff_del, Role::DiffDel),
@@ -802,8 +833,8 @@ impl StepView {
             l.add(truncate_str(&text, room, g.ellipsis), theme.style(role));
             out.push(l);
         }
-        if total > DIFF_MAX_LINES {
-            let more = total - DIFF_MAX_LINES;
+        if hidden > 0 {
+            let more = hidden;
             out.push(
                 rail(theme, cols.prefix + num_w + 2).push(
                     format!("{} {more} more line{}", g.ellipsis, if more == 1 { "" } else { "s" }),
@@ -1423,9 +1454,45 @@ mod tests {
         let c: Chain = serde_json::from_value(serde_json::json!({"note":"n","steps":[
             {"id":"s1","do":"write","path":"a.txt","content":"x\ny\nz\n"}]}))
         .unwrap();
-        let v = ChainView::new("c2", &c, t0);
-        let out = texts(&v.render(&theme(), 100, t0, RailOpts::default()));
+        let mut v = ChainView::new("c2", &c, t0);
+        let shown = |v: &ChainView| texts(&v.render(&theme(), 100, t0, RailOpts::default()));
+        let out = shown(&v);
+        assert!(out.iter().any(|r| r.contains("writes 3 lines")), "{out:#?}");
+        assert!(out.iter().all(|r| !r.contains("new file")), "{out:#?}");
+        v.write_located("s1", false);
+        let out = shown(&v);
         assert!(out.iter().any(|r| r.contains("new file, 3 lines")), "{out:#?}");
+        v.write_located("s1", true);
+        let out = shown(&v);
+        assert!(out.iter().any(|r| r.contains("overwrites, 3 lines")), "{out:#?}");
+        let one: Chain = serde_json::from_value(serde_json::json!({"note":"n","steps":[
+            {"id":"s1","do":"write","path":"a.txt","content":"x"}]}))
+        .unwrap();
+        let mut v = ChainView::new("c2", &one, t0);
+        v.write_located("s1", true);
+        assert!(shown(&v).iter().any(|r| r.contains("overwrites, 1 line")));
+    }
+
+    #[test]
+    fn diff_cap_keeps_additions_visible() {
+        let t0 = Instant::now();
+        // Two context lines and six removals fill the cap on their own.
+        let ctx = ["ctx0", "ctx1"].map(str::to_owned);
+        let old = (0..6).map(|i| format!("old{i}"));
+        let new = (0..3).map(|i| format!("new{i}"));
+        let find: Vec<String> = ctx.iter().cloned().chain(old).collect();
+        let repl: Vec<String> = ctx.iter().cloned().chain(new).collect();
+        let mut v = ChainView::new("c2", &edit_chain(&find.join("
+"), &repl.join("
+")), t0);
+        v.edit_located("s1", 10);
+        let out = texts(&v.render(&theme(), 100, t0, RailOpts::default()));
+        let dels = out.iter().filter(|r| r.contains(" − ")).count();
+        let adds = out.iter().filter(|r| r.contains(" + ")).count();
+        assert!(dels > 0 && adds > 0, "{out:#?}");
+        assert!(out.iter().any(|r| r.contains("+ new0")), "{out:#?}");
+        assert!(out.iter().any(|r| r.contains("ctx1")), "{out:#?}");
+        assert!(out.iter().any(|r| r.contains("more line")), "{out:#?}");
     }
 
     #[test]

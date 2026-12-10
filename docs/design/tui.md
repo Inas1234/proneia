@@ -103,10 +103,14 @@ The live region under it, while a chain runs:
 * **Diffs** sit under every `edit` step at the target column, before
   approval too: `find` lines as removals (`−`, `diff_del`), `replace` lines
   as additions (`+`, `diff_add`), up to two common lines as unsigned
-  context, at most 8 lines and then "… N more lines". The line-number
-  column comes from the executor's `EditLocated` event; without it the diff
-  has no numbers. Undone and skipped edits drop their diff. `write` steps
-  say "new file, N lines" instead.
+  context, at most 8 lines and then "… N more lines". Over the cap,
+  removals and additions share the room, so both sides stay visible. The
+  line-number column comes from the executor's `EditLocated` event, sent
+  before approval and again right before the step runs (an earlier edit to
+  the same file can move it); without it the diff has no numbers. Undone
+  and skipped edits drop their diff. `write` steps say "overwrites, N
+  lines" or "new file, N lines" instead, from the executor's
+  `WriteLocated` event, and "writes N lines" until it arrives.
 * **Spacing is grouping.** Each block has one blank line above it.
   Consecutive notices stay together, with no blank line between them.
 * **The rail is only as wide as its content**, up to 112 columns. Durations
