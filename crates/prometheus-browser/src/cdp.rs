@@ -481,7 +481,7 @@ impl Cdp {
             "Network.responseReceived" => {
                 self.last_network = Instant::now();
                 let status = p["response"]["status"].as_u64().unwrap_or(0);
-                if status >= 400 {
+                if status >= 400 && !is_default_favicon(status, p["response"]["url"].as_str()) {
                     let what = self.request_name(&id(), p["response"]["url"].as_str());
                     self.failed(format!("{status} {what}"));
                 }
@@ -556,6 +556,16 @@ impl Cdp {
     }
 }
 
+/// The browser asks for `/favicon.ico` on its own when a page sets no icon;
+/// a 404 there is not the page's failure.
+fn is_default_favicon(status: u64, url: Option<&str>) -> bool {
+    status == 404
+        && url.is_some_and(|u| {
+            let path = u.split(['?', '#']).next().unwrap_or(u);
+            path.ends_with("/favicon.ico")
+        })
+}
+
 /// Collects title, URL and the amount of visible text.
 const PAGE_INFO_JS: &str = "JSON.stringify({title: document.title, url: location.href, \
     text: document.body ? (document.body.innerText || '').trim().length : 0})";
@@ -612,6 +622,15 @@ fn clip(s: &str, max: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_browsers_own_favicon_lookup_is_not_a_failure() {
+        assert!(is_default_favicon(404, Some("http://localhost:3123/favicon.ico")));
+        assert!(is_default_favicon(404, Some("http://localhost:3123/favicon.ico?v=2")));
+        assert!(!is_default_favicon(500, Some("http://localhost:3123/favicon.ico")), "a server error still counts");
+        assert!(!is_default_favicon(404, Some("http://localhost:3123/app.js")));
+        assert!(!is_default_favicon(404, None));
+    }
 
     #[test]
     fn model_images_fit_the_vision_size() {

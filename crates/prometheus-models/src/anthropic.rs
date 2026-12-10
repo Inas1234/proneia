@@ -533,6 +533,21 @@ impl ModelAdapter for AnthropicAdapter {
                 body = self.request_body(&req, true);
                 self.send(&body, sink).await?
             }
+            // The API found the request itself invalid. Whatever the cause,
+            // try once more with the parts most likely to upset it taken out
+            // (images, replayed thinking) rather than end the task.
+            Err(ModelError::Other(msg)) if is_invalid_request(&msg) => {
+                tracing::warn!("the request was rejected; retrying without images and thinking: {msg}");
+                body = self.request_body(&req, true);
+                strip_images(&mut body);
+                self.send(&body, sink).await.map_err(|e| match e {
+                    ModelError::Other(again) => ModelError::Other(format!(
+                        "{again} (the same request without images and replayed thinking was rejected too; \
+                         first error: {msg})"
+                    )),
+                    e => e,
+                })?
+            }
             other => other?,
         };
         // The server's tool loop (web search) paused: send the reply so far
@@ -593,6 +608,32 @@ impl ModelAdapter for AnthropicAdapter {
     }
 }
 
+/// An HTTP 400 that is not about the context window (that one is
+/// [`ModelError::ContextOverflow`] and handled by the agent).
+fn is_invalid_request(msg: &str) -> bool {
+    msg.starts_with("HTTP 400")
+}
+
+/// Replace every image in the request with a short note, inside tool
+/// results too.
+fn strip_images(body: &mut Value) {
+    fn note(b: &mut Value) {
+        if b["type"] == "image" {
+            *b = json!({"type": "text", "text": "[image left out: the API rejected the request that carried it]"});
+        }
+    }
+    let Some(msgs) = body["messages"].as_array_mut() else { return };
+    for m in msgs {
+        let Some(blocks) = m["content"].as_array_mut() else { continue };
+        for b in blocks {
+            note(b);
+            if let Some(inner) = b["content"].as_array_mut() {
+                inner.iter_mut().for_each(note);
+            }
+        }
+    }
+}
+
 fn is_thinking_binding_error(msg: &str) -> bool {
     let m = msg.to_lowercase();
     m.contains("thinking")
@@ -634,29 +675,40 @@ fn text_block(text: &str) -> Option<Value> {
 }
 
 fn tool_result(id: &str, text: &str, is_error: bool) -> Value {
-    tool_result_with(id, text, is_error, &[])
-}
-
-/// A `tool_result` block; with images its content is a list of a text block
-/// and image blocks.
-fn tool_result_with(id: &str, text: &str, is_error: bool, images: &[Image]) -> Value {
     let text = if text.trim().is_empty() {
         "(no output)"
     } else {
         text
     };
-    let content = if images.is_empty() {
-        json!(text)
-    } else {
-        let mut blocks = vec![json!({"type": "text", "text": text})];
-        blocks.extend(images.iter().map(image_block));
-        Value::Array(blocks)
-    };
-    let mut b = json!({"type": "tool_result", "tool_use_id": id, "content": content});
+    let mut b = json!({"type": "tool_result", "tool_use_id": id, "content": text});
     if is_error {
         b["is_error"] = json!(true);
     }
     b
+}
+
+/// The blocks for a chain result. With images, a clean result carries them
+/// inside the `tool_result` (a text block, then the images). An error result
+/// may hold only text (the API rejects anything else when `is_error` is
+/// set), so its images follow it in the same message.
+fn tool_result_with(id: &str, text: &str, is_error: bool, images: &[Image]) -> Vec<Value> {
+    if images.is_empty() {
+        return vec![tool_result(id, text, is_error)];
+    }
+    if is_error {
+        let n = images.len();
+        let note = format!(
+            "{text}\n[{n} image{} from this chain follow{} this result]",
+            if n == 1 { "" } else { "s" },
+            if n == 1 { "s" } else { "" }
+        );
+        let mut out = vec![tool_result(id, &note, true)];
+        out.extend(images.iter().map(image_block));
+        return out;
+    }
+    let mut blocks = vec![json!({"type": "text", "text": if text.trim().is_empty() { "(no output)" } else { text }})];
+    blocks.extend(images.iter().map(image_block));
+    vec![json!({"type": "tool_result", "tool_use_id": id, "content": blocks})]
 }
 
 fn image_block(img: &Image) -> Value {
@@ -710,7 +762,7 @@ fn convert_log(log: &[Message], raw: &HashMap<String, Vec<Value>>) -> Vec<Value>
                 match id {
                     Some(id) => {
                         pending.retain(|p| *p != id);
-                        vec![tool_result_with(&id, text, *is_error, images)]
+                        tool_result_with(&id, text, *is_error, images)
                     }
                     None => text_block(&format!("[chain result]\n{text}"))
                         .into_iter()
@@ -1260,6 +1312,100 @@ mod tests {
         let msgs = convert_log(&[result_with_image(None, "orphan")], &HashMap::new());
         assert_eq!(msgs[0]["content"][0]["text"], "[chain result]\norphan");
         assert_eq!(msgs[0]["content"][1]["type"], "image");
+    }
+
+    /// A surprise (`is_error`) may carry only text in its tool_result, so a
+    /// screenshot from that chain follows the result in the same message.
+    #[test]
+    fn error_results_keep_their_images_outside_the_tool_result() {
+        let mut surprise = result_with_image(Some("toolu_1"), "SURPRISE in chain c1 at s10");
+        if let MessageContent::ChainResult { is_error, .. } = &mut surprise.content {
+            *is_error = true;
+        }
+        let log = vec![Message::user("build it"), call(Some("toolu_1"), json!({"steps": []})), surprise];
+        let msgs = convert_log(&log, &HashMap::new());
+        let content = msgs[2]["content"].as_array().unwrap();
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0]["type"], "tool_result");
+        assert_eq!(content[0]["is_error"], true);
+        assert_eq!(
+            content[0]["content"],
+            "SURPRISE in chain c1 at s10\n[1 image from this chain follows this result]",
+            "text only"
+        );
+        assert_eq!(content[1]["type"], "image");
+    }
+
+    #[test]
+    fn strip_images_leaves_notes_everywhere() {
+        let mut body = json!({"messages": [
+            {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "t", "content": [
+                    {"type": "text", "text": "ok"}, {"type": "image", "source": {}}]},
+                {"type": "image", "source": {}}]},
+            {"role": "user", "content": "plain text"}]});
+        strip_images(&mut body);
+        let s = body.to_string();
+        assert!(!s.contains("\"image\""), "{s}");
+        assert_eq!(s.matches("[image left out").count(), 2);
+        assert_eq!(body["messages"][0]["content"][0]["content"][0]["text"], "ok");
+    }
+
+    /// An HTTP 400 is retried once without images and replayed thinking.
+    #[tokio::test]
+    async fn rejected_request_is_retried_without_images() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let bad = r#"{"type":"error","error":{"type":"invalid_request_error","message":"messages.2.content.0.tool_result: all content must be type `text` if `is_error` is true"}}"#;
+        let replies = [
+            format!("HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{bad}", bad.len()),
+            format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{SSE_CHAIN}", SSE_CHAIN.len()),
+        ];
+        let server = tokio::spawn(async move {
+            let mut bodies = Vec::new();
+            for reply in replies {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 8192];
+                let (head_end, len) = loop {
+                    let n = sock.read(&mut tmp).await.unwrap();
+                    buf.extend_from_slice(&tmp[..n]);
+                    if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&buf[..i]).to_lowercase();
+                        let len = head
+                            .lines()
+                            .find_map(|l| l.strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                            .unwrap_or(0);
+                        break (i + 4, len);
+                    }
+                };
+                while buf.len() < head_end + len {
+                    let n = sock.read(&mut tmp).await.unwrap();
+                    buf.extend_from_slice(&tmp[..n]);
+                }
+                bodies.push(serde_json::from_slice::<Value>(&buf[head_end..head_end + len]).unwrap());
+                sock.write_all(reply.as_bytes()).await.unwrap();
+                sock.shutdown().await.unwrap();
+            }
+            bodies
+        });
+        let cfg = ProviderConfig { base_url: Some(format!("http://{addr}")), ..Default::default() };
+        let a = adapter("claude-opus-5-5", &cfg);
+        let schema = chain_schema(&[]);
+        let log = vec![
+            Message::user("build the page"),
+            call(Some("toolu_0"), json!({"steps": []})),
+            result_with_image(Some("toolu_0"), "chain c1: ok"),
+        ];
+        let resp = a
+            .complete(ModelRequest { system: "SYS", log: &log, chain_schema: &schema, max_output_tokens: 1000 }, &NullSink)
+            .await
+            .unwrap();
+        assert!(matches!(&resp.output, ModelOutput::ToolCall { call_id, .. } if call_id == "toolu_01"));
+        let bodies = server.await.unwrap();
+        assert!(bodies[0].to_string().contains("\"type\":\"image\""));
+        assert!(!bodies[1].to_string().contains("\"type\":\"image\""), "the retry carries no image");
+        assert!(bodies[1].to_string().contains("[image left out"));
     }
 
     /// A null `chain_schema` asks for plain text: no `run_chain` tool (used by

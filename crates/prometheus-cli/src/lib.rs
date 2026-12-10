@@ -570,7 +570,8 @@ async fn drive(
                         &format!("stopped after {turns} model calls; send a message to continue"),
                     ),
                     Ok(_) => {}
-                    Err(e) => tui.error(&format!("{e:#}")),
+                    // The agent has already shown it (an `Error` event).
+                    Err(e) => tracing::debug!("task ended with an error: {e:#}"),
                 }
                 if cli.print {
                     return Ok(());

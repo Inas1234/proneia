@@ -845,6 +845,32 @@ async fn retryable_errors_back_off_and_others_fail() {
     assert_eq!(model.calls(), 4, "1 try + 3 retries");
 }
 
+/// A garbled or empty reply is asked for again, twice at most.
+#[tokio::test]
+async fn unusable_replies_are_asked_for_again() {
+    let env = env();
+    let bad = || Err(ModelError::BadResponse("empty response".into()));
+    let model = MockModel::new(Tier::Tool, vec![bad(), bad(), tool("t1", finish_only())]);
+    let runner = MockRunner::new(vec![Run::Clean]);
+    let mut agent = builder(&env, Config::default(), &model, &runner).build().unwrap();
+    let ev = Events::default();
+    assert_eq!(
+        run(&mut agent, "go", &ev).await.unwrap(),
+        RunOutcome::Finished { summary: "done".into() }
+    );
+    assert_eq!(
+        ev.count(|e| matches!(e, Event::Notice { message, .. } if message.contains("asking again"))),
+        2
+    );
+
+    let model = MockModel::new(Tier::Tool, vec![bad(), bad(), bad()]);
+    let mut agent = builder(&env, Config::default(), &model, &runner).build().unwrap();
+    let ev = Events::default();
+    assert!(run(&mut agent, "go", &ev).await.is_err());
+    assert_eq!(model.calls(), 3, "1 try + 2 more");
+    assert_eq!(ev.count(|e| matches!(e, Event::Error { .. })), 1);
+}
+
 #[tokio::test]
 async fn output_limit_uses_the_model_default_and_retries_once_at_its_max() {
     let env = env();

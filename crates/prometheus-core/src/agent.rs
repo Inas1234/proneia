@@ -1142,6 +1142,7 @@ not run: {} (over the limit of {cap} {steps} per chain); send what is still need
         let streams = self.model.tier() == Tier::Tool;
         let mut attempt = 0u32;
         let mut overflow_retried = false;
+        let mut bad_replies = 0u32;
         let user_limit = self.options.max_output_tokens;
         let mut output_limit = user_limit.unwrap_or_else(|| self.model.default_output_tokens());
         loop {
@@ -1277,6 +1278,17 @@ not run: {} (over the limit of {cap} {steps} per chain); send what is still need
                                 "the reply was cut off at the output token limit ({output_limit}) before it was complete ({m}); {hint}"
                             )));
                         }
+                        // A reply that came back garbled or empty is usually a
+                        // one-off: ask again rather than end the task.
+                        ModelError::BadResponse(m) if bad_replies < MAX_BAD_REPLY_RETRIES => {
+                            bad_replies += 1;
+                            sink.emit(Event::Notice {
+                                level: NoticeLevel::Warn,
+                                message: format!(
+                                    "the model's reply could not be used ({m}); asking again ({bad_replies}/{MAX_BAD_REPLY_RETRIES})"
+                                ),
+                            });
+                        }
                         e if e.is_retryable() && attempt < self.retry.max_retries => {
                             let after = match &e {
                                 ModelError::RateLimited { retry_after_secs } => *retry_after_secs,
@@ -1304,6 +1316,9 @@ not run: {} (over the limit of {cap} {steps} per chain); send what is still need
         }
     }
 }
+
+/// Retries of a call whose reply came back unusable (empty, cut JSON).
+const MAX_BAD_REPLY_RETRIES: u32 = 2;
 
 /// Over the cap: run the first `cap` steps rather than reject the chain,
 /// which would cost a model call and usually a full re-send. Atomic chains
