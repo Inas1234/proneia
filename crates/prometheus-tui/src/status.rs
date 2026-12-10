@@ -329,6 +329,25 @@ pub fn choice_hint(t: &Theme, w: usize, keys: &[char], esc: &str) -> Line {
     compose(t, w, vec![Seg::new(1, "", left)], Some(right))
 }
 
+/// Keys for an open palette or picker, in place of both status rows:
+/// `↑ ↓ choose   tab complete   enter run` with `esc close` flush right.
+/// The later keys give way first, then `esc close`.
+pub fn key_hint(t: &Theme, w: usize, keys: &[(&str, &str)], right: (&str, &str)) -> Line {
+    let seg = |prio: u8, (k, what): (&str, &str)| {
+        Seg::new(
+            prio,
+            "   ",
+            muted(t, k).push(format!(" {what}"), t.style(Role::Text)),
+        )
+    };
+    let left = keys
+        .iter()
+        .enumerate()
+        .map(|(i, k)| seg(if i == 0 { 1 } else { i as u8 + 2 }, *k))
+        .collect();
+    compose(t, w, left, Some(seg(2, right)))
+}
+
 /// After a mode switch, in place of status row 2:
 /// `auto  Runs what it can undo. …` with `shift+tab next` flush right.
 pub fn mode_hint(t: &Theme, w: usize, mode: PermissionMode) -> Line {

@@ -54,7 +54,7 @@ use prometheus_protocol::{
 };
 use tokio::sync::oneshot;
 
-pub use app::UserInput;
+pub use app::{PickItem, UserInput};
 pub use commands::{CommandSpec, UiCommand};
 pub use style::{Line, Span, Style};
 pub use theme::{ColorDepth, Glyphs, Role, Theme};
@@ -181,6 +181,7 @@ pub(crate) enum Msg {
     SetCap(u32),
     SetShowThinking(bool),
     SetCommands(Vec<CommandSpec>),
+    Welcome,
     DemoType(char),
     DemoSubmit,
     Shutdown(mpsc::Sender<()>),
@@ -251,6 +252,7 @@ impl Tui {
                 .version
                 .clone()
                 .unwrap_or_else(|| env!("CARGO_PKG_VERSION").into()),
+            plain: !interactive,
         };
         let mut app = App::new(theme.clone(), app_opts, width as usize, height as usize);
         app.set_cancel(opts.cancel.clone());
@@ -321,8 +323,21 @@ impl Tui {
         let (tx, rx) = oneshot::channel();
         let items = items
             .iter()
-            .map(|(label, hint)| app::PickItem { label: label.clone(), hint: hint.clone() })
+            .map(|(label, hint)| app::PickItem {
+                label: label.clone(),
+                hint: hint.clone(),
+                columns: Vec::new(),
+            })
             .collect();
+        self.send(Msg::Pick { title: title.to_owned(), items, tx });
+        rx.await.ok().flatten()
+    }
+
+    /// Show an inline arrow-key menu of full [`PickItem`]s (with extra
+    /// aligned columns, e.g. route and auth for `/model`) and wait for the
+    /// choice. Returns the chosen index, or `None` on Esc.
+    pub async fn pick(&self, title: &str, items: Vec<PickItem>) -> Option<usize> {
+        let (tx, rx) = oneshot::channel();
         self.send(Msg::Pick { title: title.to_owned(), items, tx });
         rx.await.ok().flatten()
     }
@@ -376,6 +391,13 @@ impl Tui {
     /// in the status rows.
     pub fn set_session_info(&self, info: SessionInfo) {
         self.send(Msg::SetSessionInfo(Box::new(info)));
+    }
+
+    /// Commit the welcome card. Call after [`Tui::set_session_info`] at
+    /// startup; it shows at most once per session (`SessionStarted` shows
+    /// it too if this was never called).
+    pub fn welcome(&self) {
+        self.send(Msg::Welcome);
     }
 
     /// Show or hide the model's thinking stream.
@@ -594,6 +616,7 @@ fn render_loop(
                 Msg::SetCap(c) => app.set_cap(c),
                 Msg::SetShowThinking(on) => app.set_show_thinking(on),
                 Msg::SetCommands(c) => app.set_extensions(c),
+                Msg::Welcome => app.welcome(),
                 Msg::DemoType(c) => app.demo_type(c),
                 Msg::DemoSubmit => app.demo_submit(),
                 Msg::Shutdown(ack) => shutdown_ack = Some(ack),

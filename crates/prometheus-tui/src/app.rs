@@ -2,14 +2,15 @@
 //! in; committed lines and the live region go out. No I/O happens here, so
 //! the whole UI can be driven and inspected in tests.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use prometheus_protocol::config::{ModeCell, PermissionMode};
 use prometheus_protocol::event::NoticeLevel;
 use prometheus_protocol::{
-    Cancel, Chain, ChainOutcome, ChainReport, Event, SessionStats, SideEffect,
+    Cancel, Chain, ChainOutcome, ChainReport, Event, SessionStats, SideEffect, StepKind,
+    StepReport, StepStatus,
 };
 use tokio::sync::oneshot;
 
@@ -44,6 +45,24 @@ const MODES: [PermissionMode; 3] = [
     PermissionMode::AskIrreversible,
     PermissionMode::Autonomous,
 ];
+/// The welcome card's description of Prometheus.
+const ABOUT: &str = "Runs ahead of the model. It plans a chain of steps, predicts each result, and calls the model again only when a prediction fails.";
+/// The welcome card's fixed tip.
+const TRY_TIP: &str = "describe a bug, a failing test, or a small feature";
+/// Terminal widths below which the welcome card drops its right column,
+/// then its frame.
+const WELCOME_TWO_COLUMNS: usize = 80;
+const WELCOME_FRAMED: usize = 50;
+/// Width of the welcome card's right column (the rail legend).
+const LEGEND_W: usize = 41;
+/// Where the welcome card's right column starts, at most.
+const WELCOME_LEFT_W: usize = 52;
+/// Rows the slash palette shows at once.
+const PALETTE_ROWS: usize = 10;
+/// Columns between picker columns.
+const PICK_GAP: usize = 4;
+/// What the bypass confirm says, as plain text for plain mode.
+const BYPASS_WARNING: &str = "Prometheus will run every chain without asking, including steps that cannot be undone: git push, deploys, kubectl, anything matched by safety.irreversible. File edits are still checkpointed. Meant for a sandbox or a throwaway branch.";
 
 #[derive(Debug, Clone)]
 pub struct AppOptions {
@@ -51,6 +70,9 @@ pub struct AppOptions {
     pub live_output_lines: usize,
     pub show_thinking: bool,
     pub version: String,
+    /// Plain line mode (no live region): prompts that would be drawn there
+    /// are printed instead.
+    pub plain: bool,
 }
 
 impl Default for AppOptions {
@@ -60,6 +82,7 @@ impl Default for AppOptions {
             live_output_lines: 4,
             show_thinking: false,
             version: env!("CARGO_PKG_VERSION").into(),
+            plain: false,
         }
     }
 }
@@ -132,6 +155,10 @@ pub struct PickItem {
     pub label: String,
     /// Dim text shown to the right (status, example, key found, ...).
     pub hint: String,
+    /// Extra muted columns between the label and the hint, aligned across
+    /// rows (e.g. route and auth for `/model`). A cell or hint reading
+    /// `current` is drawn in gold.
+    pub columns: Vec<String>,
 }
 
 /// An inline arrow-key menu: ↑/↓ to move, Enter to choose, Esc to cancel.
@@ -214,6 +241,12 @@ pub struct App {
     last_input_tokens: u64,
     /// A task was sent this session: status row 2 shows the ledger.
     task_started: bool,
+    /// Session stats when the current task started; the Done card shows
+    /// the difference.
+    task_base: SessionStats,
+    /// Files the current task changed: `(chain, step, path)` of each passed
+    /// `edit`/`write`, dropped again when that step is undone.
+    changed: Vec<(String, String, String)>,
 
     thinking: Option<(u32, Instant)>,
     thinking_text: String,
@@ -260,6 +293,8 @@ impl App {
             mode_hint: None,
             last_input_tokens: 0,
             task_started: false,
+            task_base: SessionStats::default(),
+            changed: Vec::new(),
             thinking: None,
             thinking_text: String::new(),
             stream: Stream::default(),
@@ -333,6 +368,14 @@ impl App {
         let from = self.mode();
         if m == PermissionMode::Autonomous && from != m && !self.bypass_confirmed {
             self.confirm = Some(BypassConfirm { from, sel: 0 });
+            // Plain mode has no live region to draw the confirm in.
+            if self.opts.plain {
+                let msg = format!(
+                    "Switch to bypass? {BYPASS_WARNING} Type yes to switch; anything else stays in {}.",
+                    from.ui_name()
+                );
+                self.notice(NoticeLevel::Warn, &msg);
+            }
             return;
         }
         self.set_mode(m, now);
@@ -351,6 +394,7 @@ impl App {
             .map(|m| PickItem {
                 label: m.ui_name().into(),
                 hint: m.description().into(),
+                columns: Vec::new(),
             })
             .collect();
         self.picker = Some(Picker {
@@ -569,48 +613,187 @@ impl App {
         self.last_echo = Some(text.to_owned());
     }
 
+    /// Commit the welcome card, once per session: framed, with the rail
+    /// legend beside it from 80 columns, and three plain lines under 50.
     pub fn welcome(&mut self) {
         if self.header_shown {
             return;
         }
         self.header_shown = true;
-        let g = self.theme.glyphs;
-        let t = &self.theme;
-        let w = self.usable();
-        let mut lines = vec![
-            indent(2)
-                .push(g.mark, t.style(Role::Accent))
-                .push(" ", Style::PLAIN)
-                .push("prometheus", t.style(Role::Accent).bold())
-                .push(format!("  {}", self.opts.version), t.style(Role::Muted)),
-        ];
-        let mut info = indent(4);
-        if !self.model.is_empty() {
-            info.add(self.model.clone(), t.style(Role::Text));
-            info.add("   ", Style::PLAIN);
+        let lines = if self.width < WELCOME_FRAMED {
+            self.welcome_header()
+        } else {
+            self.welcome_card()
+        };
+        self.commit_block(lines);
+    }
+
+    /// Model display name, route and auth kind; the raw spec until the CLI
+    /// sends a [`SessionInfo`].
+    fn model_parts(&self) -> (String, String, String) {
+        let i = &self.info;
+        if i.model_display.is_empty() {
+            let auth = if self.model.starts_with("claude-code") {
+                "subscription"
+            } else {
+                ""
+            };
+            (self.model.clone(), String::new(), auth.to_owned())
+        } else {
+            (i.model_display.clone(), i.route.clone(), i.auth.clone())
         }
-        if !self.cwd.is_empty() {
-            let room = w.saturating_sub(info.width() + 20).max(12);
-            info.add(
-                truncate_str_start(&short_home(&self.cwd), room, g.ellipsis),
-                t.style(Role::Text),
-            );
-            info.add("   ", Style::PLAIN);
+    }
+
+    fn welcome_card(&self) -> Vec<Line> {
+        let t = &self.theme;
+        let g = t.glyphs;
+        let w = self.usable();
+        let inner = frame::boxed_rows_inner_width(w);
+        let two = self.width >= WELCOME_TWO_COLUMNS;
+        let left_w = if two {
+            inner.saturating_sub(LEGEND_W).min(WELCOME_LEFT_W)
+        } else {
+            inner
+        };
+        // Left column text keeps two columns clear of the legend.
+        let ww = if two { left_w.saturating_sub(2) } else { inner };
+        let muted = t.style(Role::Muted);
+        let text = t.style(Role::Text);
+
+        let mut left = wrap_text(ABOUT, text, ww, &indent(1), &indent(1));
+        left.push(Line::new());
+        let key = |k: &str| indent(1).push(format!("{k:<7}"), muted);
+        let (display, route, auth) = self.model_parts();
+        if !display.is_empty() {
+            let mut v = Line::styled(sanitize(&display), text);
+            let via: Vec<&str> = [route.as_str(), auth.as_str()]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !via.is_empty() {
+                v.add(format!(" {}", sanitize(&via.join(", "))), muted);
+            }
+            left.extend(wrap(&v, ww, &key("model"), &indent(8)));
+        }
+        let cwd = self.status_info().cwd;
+        if !cwd.is_empty() {
+            let mut v = Line::styled(sanitize(&short_home(&cwd)), text);
+            if let Some(b) = self.info.branch.as_deref().filter(|b| !b.is_empty()) {
+                v.add(" (", muted);
+                v.add(sanitize(b), t.style(Role::Rewind));
+                v.add(")", muted);
+            }
+            left.extend(wrap(&v, ww, &key("cwd"), &indent(8)));
         }
         if self.cap > 0 {
-            info.add("chain cap ", t.style(Role::Muted));
-            info.add(self.cap.to_string(), t.style(Role::Text));
+            let v = Line::styled(format!("up to {} steps per model call", self.cap), text);
+            left.extend(wrap(&v, ww, &key("chain"), &indent(8)));
         }
-        lines.push(info.truncate(w, g.ellipsis));
-        let hint = "Enter sends, Alt-Enter adds a line, Esc cancels a run, Ctrl-C twice quits, /help lists commands.";
-        lines.extend(wrap_text(
-            hint,
-            t.style(Role::Muted),
-            w,
-            &indent(4),
-            &indent(4),
+
+        let mut right: Vec<Line> = Vec::new();
+        if two {
+            let rw = inner - left_w;
+            right.push(Line::styled("Reading the rail", text.bold()));
+            let (pass, flare, rewind) = (
+                t.style(Role::Pass),
+                t.style(Role::Surprise),
+                t.style(Role::Rewind),
+            );
+            let legend = [
+                (g.pending, "pending", muted, muted, "the prediction, in gray"),
+                (g.pass, "held", pass.bold(), pass, "it turns gold when it holds"),
+                (g.surprise, "surprise", flare, flare, "expected vs got, then replan"),
+                (g.undone, "undone", rewind, rewind, "files back at the checkpoint"),
+            ];
+            for (glyph, label, glyph_style, label_style, about) in legend {
+                let mut l = Line::styled(glyph, glyph_style)
+                    .push(" ", Style::PLAIN)
+                    .push(label, label_style);
+                l.pad_to(str_width(glyph) + 12);
+                l.add(about, muted);
+                right.push(l.truncate(rw, g.ellipsis));
+            }
+            if let Some(last) = &self.info.last_task {
+                right.push(Line::new());
+                right.push(Line::styled("Last session here", text.bold()));
+                let summary = sanitize(last.summary.lines().next().unwrap_or(""));
+                right.push(
+                    Line::styled(g.done, pass)
+                        .push(" ", Style::PLAIN)
+                        .push(summary, text)
+                        .truncate(rw, g.ellipsis),
+                );
+                let mut l = if last.baseline > last.turns {
+                    Line::styled(
+                        format!("{} instead of {}", model_calls(last.turns), last.baseline),
+                        pass,
+                    )
+                } else {
+                    Line::styled(model_calls(last.turns), text)
+                };
+                if !last.age.is_empty() {
+                    l.add(format!("  {}", sanitize(&last.age)), muted);
+                }
+                right.push(l.truncate(rw, g.ellipsis));
+            }
+        }
+
+        let mut body = vec![Line::new()];
+        for i in 0..left.len().max(right.len()) {
+            let mut row = left.get(i).cloned().unwrap_or_default();
+            if let Some(r) = right.get(i) {
+                row.pad_to(left_w);
+                row.extend(r.clone());
+            }
+            body.push(row);
+        }
+        body.push(Line::new());
+        body.extend(wrap_text(
+            TRY_TIP,
+            text,
+            inner,
+            &indent(1).push("Try  ", muted),
+            &indent(6),
         ));
-        self.commit_block(lines);
+        body.push(Line::new());
+        let title = Line::styled(g.mark, t.style(Role::Accent))
+            .push(" ", Style::PLAIN)
+            .push("prometheus", t.style(Role::Accent).bold())
+            .push(" ", Style::PLAIN)
+            .push(sanitize(&self.opts.version), muted);
+        frame::boxed(t, w, t.style(Role::Faint), Some(title), &body)
+    }
+
+    /// The welcome on a narrow terminal: three unframed lines.
+    fn welcome_header(&self) -> Vec<Line> {
+        let t = &self.theme;
+        let g = t.glyphs;
+        let w = self.usable();
+        let first = indent(2)
+            .push(g.mark, t.style(Role::Accent))
+            .push(" ", Style::PLAIN)
+            .push("prometheus", t.style(Role::Accent).bold())
+            .push(format!(" {}", sanitize(&self.opts.version)), t.style(Role::Muted));
+        let mut info = indent(4);
+        let (display, _, _) = self.model_parts();
+        if !display.is_empty() {
+            info.add(sanitize(&display), t.style(Role::Text));
+            info.add("   ", Style::PLAIN);
+        }
+        let cwd = self.status_info().cwd;
+        if !cwd.is_empty() {
+            let room = w.saturating_sub(info.width()).max(8);
+            info.add(
+                truncate_str_start(&sanitize(&short_home(&cwd)), room, g.ellipsis),
+                t.style(Role::Text),
+            );
+        }
+        let hint = indent(4).push("Type a task, or /help for commands", t.style(Role::Muted));
+        vec![
+            first.truncate(w, g.ellipsis),
+            info.truncate(w, g.ellipsis),
+            hint.truncate(w, g.ellipsis),
+        ]
     }
 
     pub fn help(&mut self) {
@@ -651,6 +834,7 @@ impl App {
             ("Alt-Enter, Ctrl-J, \\ Enter", "new line"),
             ("Up / Down", "history"),
             ("Tab", "complete a command"),
+            ("Shift-Tab", "next permission mode"),
             ("Esc", "cancel the running task"),
             ("Ctrl-C", "clear input, cancel, or press twice to quit"),
             ("Ctrl-U / Ctrl-K / Ctrl-W", "delete to start / end / word"),
@@ -832,6 +1016,7 @@ impl App {
                 }
             }
             Event::StepFinished { chain_id, report } => {
+                self.track_change(&chain_id, &report);
                 if let Some(c) = self.chain_for(&chain_id) {
                     c.step_finished(&report, now);
                 }
@@ -855,7 +1040,12 @@ impl App {
                     c.rolled_back(&description);
                 }
             }
-            Event::ChainFinished { report } => self.finish_chain(&report),
+            Event::ChainFinished { report } => {
+                for r in &report.steps {
+                    self.track_change(&report.chain_id, r);
+                }
+                self.finish_chain(&report);
+            }
             Event::ChainLengthAdjusted {
                 from,
                 to,
@@ -990,93 +1180,176 @@ impl App {
         self.commit_notice(lines);
     }
 
+    /// Note a passed `edit`/`write` for the Done card, or drop one that
+    /// was undone.
+    fn track_change(&mut self, chain_id: &str, r: &StepReport) {
+        if !matches!(r.kind, StepKind::Edit | StepKind::Write) {
+            return;
+        }
+        let same = |c: &String, s: &String| c == chain_id && *s == r.id;
+        match r.status {
+            StepStatus::Passed => {
+                if self.changed.iter().any(|(c, s, _)| same(c, s)) {
+                    return;
+                }
+                let path = self
+                    .chain
+                    .as_ref()
+                    .filter(|c| c.id == chain_id)
+                    .and_then(|c| c.steps.iter().find(|s| s.id == r.id))
+                    .map(|s| s.target.clone())
+                    .unwrap_or_else(|| {
+                        r.summary
+                            .split_once(' ')
+                            .map(|(_, p)| p.to_owned())
+                            .unwrap_or_default()
+                    });
+                if !path.is_empty() {
+                    self.changed.push((chain_id.to_owned(), r.id.clone(), path));
+                }
+            }
+            StepStatus::RolledBack => self.changed.retain(|(c, s, _)| !same(c, s)),
+            _ => {}
+        }
+    }
+
+    /// A task starts: its Done card counts from here.
+    fn begin_task(&mut self) {
+        self.task_base = self.stats.clone();
+        self.changed.clear();
+        self.task_started = true;
+    }
+
+    /// What the task that just finished did: the session stats minus the
+    /// stats when it started.
+    fn task_stats(&self) -> SessionStats {
+        let (s, b) = (&self.stats, &self.task_base);
+        SessionStats {
+            turns: s.turns.saturating_sub(b.turns),
+            chains: s.chains.saturating_sub(b.chains),
+            clean_chains: s.clean_chains.saturating_sub(b.clean_chains),
+            surprise_chains: s.surprise_chains.saturating_sub(b.surprise_chains),
+            steps_run: s.steps_run.saturating_sub(b.steps_run),
+            turns_saved: s.turns_saved.saturating_sub(b.turns_saved),
+            input_tokens: s.input_tokens.saturating_sub(b.input_tokens),
+            cached_input_tokens: s.cached_input_tokens.saturating_sub(b.cached_input_tokens),
+            output_tokens: s.output_tokens.saturating_sub(b.output_tokens),
+            cost_usd: match (s.cost_usd, b.cost_usd) {
+                (Some(c), Some(b)) => Some((c - b).max(0.0)),
+                (c, _) => c,
+            },
+            wall_ms: s.wall_ms.saturating_sub(b.wall_ms),
+            max_chain_len: s.max_chain_len,
+        }
+    }
+
+    /// The Done card: the summary, then what this task spent and saved,
+    /// and the files it changed, in a faint frame sized to its rows.
     fn task_card(&mut self, summary: &str) {
         let t = &self.theme;
         let g = t.glyphs;
-        let s = &self.stats;
+        let s = self.task_stats();
         let w = self.usable();
-        let mut lines = Vec::new();
-        let first = indent(2)
-            .push(g.done, t.style(Role::Pass))
-            .push(" ", Style::PLAIN)
-            .push("Done", t.style(Role::Pass).bold())
-            .push("  ", Style::PLAIN);
-        let summary = sanitize(summary.lines().next().unwrap_or(""));
-        lines.extend(wrap_text(
-            &summary,
-            t.style(Role::Text),
-            w,
-            &first,
-            &indent(10),
-        ));
+        let muted = t.style(Role::Muted);
+        let text = t.style(Role::Text);
 
+        // The stat rows are units that wrap whole, three columns apart,
+        // with the hanging indent each row wraps to. The frame fits the
+        // widest row, up to the screen.
+        let summary: Vec<Line> = sanitize(summary.trim())
+            .lines()
+            .map(|l| Line::styled(l.trim_end(), text))
+            .collect();
+        let mut rows: Vec<(Vec<Line>, usize)> = Vec::new();
         let baseline = s.turns + s.turns_saved;
         if baseline > 0 {
-            let mut l = indent(4);
-            l.extend(savings_bar(t, s.turns, s.turns_saved, 16));
+            let mut l = savings_bar(t, s.turns, s.turns_saved, 16);
             l.add("  ", Style::PLAIN);
-            let calls = |n: u32| {
-                if n == 1 {
-                    "1 model call".to_owned()
-                } else {
-                    format!("{n} model calls")
-                }
-            };
-            l.add(calls(s.turns), t.style(Role::Text));
+            let mut calls = model_calls(s.turns);
             if s.turns_saved > 0 {
-                l.add(format!(" instead of {baseline}"), t.style(Role::Text));
-                l.add(
-                    format!("  {}% saved", (s.savings_ratio() * 100.0).round() as u32),
-                    t.style(Role::Pass).bold(),
-                );
+                calls.push_str(&format!(" instead of {baseline}"));
             }
-            lines.push(l.truncate(w, g.ellipsis));
+            l.add(calls, text.bold());
+            let mut units = vec![l];
+            if s.turns_saved > 0 {
+                units.push(Line::styled(
+                    format!("{}% saved", (s.savings_ratio() * 100.0).round() as u32),
+                    t.style(Role::Pass).bold(),
+                ));
+            }
+            rows.push((units, 0));
         }
-        let sep = format!("  {}  ", g.sep);
-        let mut facts: Vec<(String, Role)> = Vec::new();
+        let mut facts: Vec<String> = Vec::new();
+        let plural = |n: u32| if n == 1 { "" } else { "s" };
         if s.chains > 0 {
-            facts.push((
-                format!(
-                    "{} chain{}, {} clean",
-                    s.chains,
-                    if s.chains == 1 { "" } else { "s" },
-                    s.clean_chains
-                ),
-                Role::Text,
+            facts.push(format!(
+                "{} chain{}, {} clean",
+                s.chains,
+                plural(s.chains),
+                s.clean_chains
             ));
         }
         if s.steps_run > 0 {
-            facts.push((format!("{} steps", s.steps_run), Role::Text));
+            facts.push(format!("{} step{}", s.steps_run, plural(s.steps_run)));
         }
         let tokens = s.input_tokens + s.cached_input_tokens + s.output_tokens;
         if tokens > 0 {
-            facts.push((format!("{} tokens", fmt_tokens(tokens)), Role::Text));
+            facts.push(format!("{} tokens", fmt_tokens(tokens)));
         }
-        if let Some(cost) = self.cost_label() {
-            facts.push((cost, Role::Text));
+        let (display, _, auth) = self.model_parts();
+        let model: Vec<String> = [display, auth]
+            .into_iter()
+            .filter(|p| !p.is_empty())
+            .collect();
+        if !model.is_empty() {
+            facts.push(sanitize(&model.join(", ")));
+        }
+        if let Some(c) = s.cost_usd.filter(|c| *c >= 0.0) {
+            facts.push(format!("${c:.2}"));
         }
         if s.wall_ms > 0 {
-            facts.push((fmt_duration(s.wall_ms), Role::Text));
+            facts.push(fmt_duration(s.wall_ms));
         }
         if !facts.is_empty() {
-            let mut l = Line::new();
-            for (i, (f, r)) in facts.into_iter().enumerate() {
-                if i > 0 {
-                    l.add(sep.clone(), t.style(Role::Faint));
-                }
-                l.add(f, t.style(r));
-            }
-            lines.extend(wrap(&l, w, &indent(4), &indent(4)));
+            rows.push((facts.into_iter().map(|f| Line::styled(f, muted)).collect(), 0));
         }
-        self.commit_block(lines);
-    }
+        let changed: BTreeSet<&str> = self.changed.iter().map(|(_, _, p)| p.as_str()).collect();
+        if !changed.is_empty() {
+            let mut units: Vec<Line> = changed
+                .iter()
+                .map(|p| Line::styled(sanitize(p), text))
+                .collect();
+            let mut first = Line::styled("changed", muted).push("  ", Style::PLAIN);
+            first.extend(units.remove(0));
+            units.insert(0, first);
+            rows.push((units, 9));
+        }
 
-    fn cost_label(&self) -> Option<String> {
-        match self.stats.cost_usd {
-            Some(c) if c >= 0.0 => Some(format!("${c:.2}")),
-            _ if self.model.starts_with("claude-code") => Some("subscription".into()),
-            _ => None,
+        let natural = summary
+            .iter()
+            .map(Line::width)
+            .chain(rows.iter().map(|(units, _)| {
+                units.iter().map(Line::width).sum::<usize>() + 3 * (units.len() - 1)
+            }))
+            .max()
+            .unwrap_or(0);
+        let width = (natural + 4).max(24).min(w);
+        let inner = frame::boxed_rows_inner_width(width);
+        let mut body = Vec::new();
+        for l in &summary {
+            body.extend(wrap(l, inner, &Line::new(), &Line::new()));
         }
+        if !body.is_empty() && !rows.is_empty() {
+            body.push(Line::new());
+        }
+        for (units, hang) in rows {
+            body.extend(pack(units, inner, hang, g.ellipsis));
+        }
+        let title = Line::styled(g.done, t.style(Role::Pass))
+            .push(" ", Style::PLAIN)
+            .push("Done", t.style(Role::Pass).bold());
+        let lines = frame::boxed(t, width, t.style(Role::Faint), Some(title), &body);
+        self.commit_block(lines);
     }
 
     // ------------------------------------------------------------------
@@ -1172,7 +1445,7 @@ impl App {
         if let UserInput::Text(t) = &input {
             self.echo_user(t);
             self.busy_since = Some(Instant::now());
-            self.task_started = true;
+            self.begin_task();
         }
         if tx.send(input).is_err() {
             self.busy_since = None;
@@ -1216,8 +1489,8 @@ impl App {
         if rev > 0 {
             detail.push((
                 format!(
-                    "{} change files, checkpointed first",
-                    plural(rev, "1 step", "steps")
+                    "{} files, checkpointed first",
+                    plural(rev, "1 step changes", "steps change")
                 ),
                 Role::Rewind,
             ));
@@ -1367,7 +1640,9 @@ impl App {
         if let Some(c) = self.chain.as_mut().filter(|c| c.id == id) {
             c.show_effects = false;
         }
-        if key == 'a' {
+        // `a` only raises ask to auto: a mode switched since the prompt
+        // opened (e.g. to bypass) is kept.
+        if key == 'a' && self.mode() == PermissionMode::AskMutating {
             self.set_mode(PermissionMode::AskIrreversible, now);
         }
     }
@@ -1424,10 +1699,22 @@ impl App {
 
     /// Plain (non-interactive) mode: a whole line from stdin.
     pub fn on_line(&mut self, line: &str, now: Instant) {
-        if self.confirm.is_some() {
-            let c = line.trim().chars().next().unwrap_or('n');
-            self.confirm_key(KeyCode::Char(c), now);
-            return;
+        // The bypass confirm takes only a whole `y` or `yes`. `n`, `no` or
+        // an empty line stay; any other line stays too and is then handled
+        // as typed, so a task is not lost.
+        if let Some(c) = &self.confirm {
+            let from = c.from;
+            let answer = line.trim().to_ascii_lowercase();
+            let yes = matches!(answer.as_str(), "y" | "yes");
+            self.answer_confirm(yes, now);
+            if yes {
+                self.notice(NoticeLevel::Info, "Switched to bypass until this session ends.");
+                return;
+            }
+            self.notice(NoticeLevel::Info, &format!("Stayed in {}.", from.ui_name()));
+            if matches!(answer.as_str(), "" | "n" | "no") {
+                return;
+            }
         }
         if self.approval.is_some() {
             if let Some(c) = line.trim().chars().next() {
@@ -1448,7 +1735,7 @@ impl App {
         let t = self.editor.submit();
         self.echo_user(&t);
         self.busy_since = Some(Instant::now());
-        self.task_started = true;
+        self.begin_task();
     }
 
     pub fn on_key(&mut self, key: KeyEvent, burst: bool, now: Instant) {
@@ -1637,7 +1924,7 @@ impl App {
                         self.editor.submit();
                         self.open_mode_picker();
                     }
-                    Some(name) => match PermissionMode::from_ui_name(name) {
+                    Some(name) => match PermissionMode::from_ui_name(&name.to_ascii_lowercase()) {
                         Some(m) => {
                             self.editor.submit();
                             self.request_mode(m, now);
@@ -1755,6 +2042,8 @@ impl App {
 
         let mode = self.mode();
         let mut status_hint: Option<Line> = None;
+        let mut hide_status = false;
+        let updown = format!("{} {}", g.up, g.down);
         if let Some(p) = &self.prompt {
             let (rows, cur) = self.render_prompt(p, w);
             parts.push(LivePart::keep(rows, Some(cur)));
@@ -1766,12 +2055,13 @@ impl App {
             ));
         } else if let Some(p) = &self.picker {
             parts.push(LivePart::keep(self.render_picker(p, w), None));
-            status_hint = Some(status::message_row(
+            status_hint = Some(status::key_hint(
                 t,
                 w,
-                "↑↓ to move · enter to choose · esc to cancel",
-                Role::Muted,
+                &[(&updown, "choose"), ("enter", "select")],
+                ("esc", "close"),
             ));
+            hide_status = true;
         } else if let Some(c) = &self.confirm {
             parts.push(self.render_confirm(c, w, now));
             let esc = format!("esc stays in {}", c.from.ui_name());
@@ -1782,7 +2072,18 @@ impl App {
         } else {
             let (rows, cur) = self.input_box(w);
             parts.push(LivePart::keep(rows, Some(cur)));
-            parts.push(LivePart::new(2, self.completion_rows(w)));
+            let palette = self.completion_rows(w);
+            if !palette.is_empty() {
+                // The slash palette takes the place of the status rows.
+                status_hint = Some(status::key_hint(
+                    t,
+                    w,
+                    &[(&updown, "choose"), ("tab", "complete"), ("enter", "run")],
+                    ("esc", "close"),
+                ));
+                hide_status = true;
+            }
+            parts.push(LivePart::new(2, palette));
         }
         if let Some((msg, role, _)) = &self.hint {
             status_hint = Some(status::message_row(t, w, msg, *role));
@@ -1793,7 +2094,11 @@ impl App {
         }
 
         let info = self.status_info();
-        if self.width < status::FOLD_BELOW {
+        if hide_status {
+            if let Some(row) = status_hint {
+                parts.push(LivePart::new(3, vec![row]));
+            }
+        } else if self.width < status::FOLD_BELOW {
             let started = self.ledger_started();
             parts.push(LivePart::keep(
                 vec![status::status_folded(
@@ -1976,7 +2281,8 @@ impl App {
         (framed, (cr + 1, (cc + 2).min(w.saturating_sub(1))))
     }
 
-    /// Slash-command completions under the input box.
+    /// The slash palette under the input box: `› /model [provider:model]`
+    /// and what it does, the selected row in ember and bold.
     fn completion_rows(&self, w: usize) -> Vec<Line> {
         let t = &self.theme;
         let g = t.glyphs;
@@ -1988,28 +2294,44 @@ impl App {
         let sel = self.completion_sel.min(comps.len() - 1);
         let name_w = comps
             .iter()
-            .map(|c| str_width(&c.name) + str_width(&c.args) + 2)
+            .map(|c| {
+                let args = if c.args.is_empty() {
+                    0
+                } else {
+                    1 + str_width(&c.args)
+                };
+                1 + str_width(&c.name) + args
+            })
             .max()
             .unwrap_or(8);
-        for (i, c) in comps.iter().enumerate().take(8) {
+        // Scroll so the selection stays in view.
+        let first = (sel + 1).saturating_sub(PALETTE_ROWS);
+        for (i, c) in comps.iter().enumerate().skip(first).take(PALETTE_ROWS) {
             let picked = i == sel;
-            let mark = if picked { g.select } else { " " };
-            let mut l = indent(3)
-                .push(mark, t.style(Role::Accent))
-                .push(" ", Style::PLAIN);
-            l.add(
-                format!("/{}", c.name),
-                if picked {
-                    t.style(Role::Accent).bold()
-                } else {
-                    t.style(Role::Text)
-                },
-            );
-            if !c.args.is_empty() {
-                l.add(format!(" {}", c.args), t.style(Role::Muted));
+            let mut l = indent(2);
+            if picked {
+                l.add(g.select, t.style(Role::Accent));
+                l.add(" ", Style::PLAIN);
+            } else {
+                l.add("  ", Style::PLAIN);
             }
-            l.pad_to(5 + name_w + 2);
-            l.add(c.about.clone(), t.style(Role::Muted));
+            let name_style = if picked {
+                t.style(Role::Accent).bold()
+            } else {
+                t.style(Role::Text)
+            };
+            l.add(format!("/{}", c.name), name_style);
+            if !c.args.is_empty() {
+                l.add(" ", Style::PLAIN);
+                l.add(c.args.clone(), t.style(Role::Muted));
+            }
+            l.pad_to(4 + name_w + 3);
+            let about_style = if picked {
+                t.style(Role::Text).bold()
+            } else {
+                t.style(Role::Muted)
+            };
+            l.add(c.about.clone(), about_style);
             out.push(l.truncate(w, g.ellipsis));
         }
         out
@@ -2178,30 +2500,58 @@ impl App {
         }
     }
 
+    /// A picker in place of the input box: its title, then one row per
+    /// item with the label, the extra columns aligned across rows, and the
+    /// hint.
     fn render_picker(&self, p: &Picker, w: usize) -> Vec<Line> {
         let t = &self.theme;
         let g = t.glyphs;
-        let mut out = Vec::new();
-        out.push(
-            indent(1)
-                .push(g.ask, t.style(Role::Accent).bold())
-                .push(" ", Style::PLAIN)
-                .push(p.title.clone(), t.style(Role::Text).bold()),
-        );
+        let mut out = vec![indent(2).push(sanitize(&p.title), t.style(Role::Text).bold())];
         let label_w = p.items.iter().map(|i| str_width(&i.label)).max().unwrap_or(0);
+        let ncols = p.items.iter().map(|i| i.columns.len()).max().unwrap_or(0);
+        let col_w: Vec<usize> = (0..ncols)
+            .map(|j| {
+                p.items
+                    .iter()
+                    .filter_map(|i| i.columns.get(j))
+                    .map(|c| str_width(c))
+                    .max()
+                    .unwrap_or(0)
+            })
+            .collect();
+        let cell_style = |s: &str| {
+            if s == "current" {
+                t.style(Role::Pass)
+            } else {
+                t.style(Role::Muted)
+            }
+        };
         for (i, item) in p.items.iter().enumerate() {
             let picked = i == p.sel;
-            let mark = if picked { g.select } else { " " };
-            let mut l = indent(3)
-                .push(mark, t.style(Role::Accent))
-                .push(" ", Style::PLAIN);
-            l.add(
-                item.label.clone(),
-                if picked { t.style(Role::Accent).bold() } else { t.style(Role::Text) },
-            );
+            let mut l = indent(2);
+            if picked {
+                l.add(g.select, t.style(Role::Accent));
+                l.add(" ", Style::PLAIN);
+            } else {
+                l.add("  ", Style::PLAIN);
+            }
+            let label_style = if picked {
+                t.style(Role::Accent).bold()
+            } else {
+                t.style(Role::Text)
+            };
+            l.add(sanitize(&item.label), label_style);
+            let mut at = 4 + label_w;
+            for (j, cw) in col_w.iter().enumerate() {
+                if let Some(c) = item.columns.get(j).filter(|c| !c.is_empty()) {
+                    l.pad_to(at + PICK_GAP);
+                    l.add(sanitize(c), cell_style(c));
+                }
+                at += PICK_GAP + cw;
+            }
             if !item.hint.is_empty() {
-                l.pad_to(5 + label_w + 2);
-                l.add(item.hint.clone(), t.style(Role::Muted));
+                l.pad_to(at + PICK_GAP);
+                l.add(sanitize(&item.hint), cell_style(&item.hint));
             }
             out.push(l.truncate(w, g.ellipsis));
         }
@@ -2252,6 +2602,39 @@ pub fn savings_bar(t: &Theme, used: u32, saved: u32, cells: usize) -> Line {
         t.style(Role::Pass),
     );
     l
+}
+
+/// Lay `units` out three columns apart in rows of at most `width`. A unit
+/// that does not fit starts a new row, indented by `hang`; one wider than
+/// a whole row is cut.
+fn pack(units: Vec<Line>, width: usize, hang: usize, ellipsis: &str) -> Vec<Line> {
+    let mut rows = Vec::new();
+    let mut cur = Line::new();
+    let mut empty = true;
+    for u in units {
+        if !empty && cur.width() + 3 + u.width() > width {
+            rows.push(std::mem::replace(&mut cur, indent(hang)));
+            empty = true;
+        }
+        if !empty {
+            cur.add("   ", Style::PLAIN);
+        }
+        cur.extend(u);
+        empty = false;
+    }
+    if !empty {
+        rows.push(cur);
+    }
+    rows.into_iter().map(|r| r.truncate(width, ellipsis)).collect()
+}
+
+/// `1 model call`, `3 model calls`.
+fn model_calls(n: u32) -> String {
+    if n == 1 {
+        "1 model call".to_owned()
+    } else {
+        format!("{n} model calls")
+    }
 }
 
 /// `950`, `41.2k`, `1.3M`.
@@ -2649,7 +3032,7 @@ mod tests {
             .position(|l| l.starts_with("╭─ Run chain c1? ─"))
             .unwrap_or_else(|| panic!("{t:#?}"));
         assert!(
-            t[top + 1].starts_with("│ 1 step change files, checkpointed first")
+            t[top + 1].starts_with("│ 1 step changes files, checkpointed first")
                 && t[top + 1].contains("1 step is irreversible (s2)"),
             "{t:#?}"
         );
@@ -3179,6 +3562,11 @@ mod tests {
         let t = texts(&a.take_commits());
         assert!(t.iter().any(|l| l.trim() == "Keys"), "{t:#?}");
         assert!(t.iter().any(|l| l.contains("Enter") && l.contains("send")));
+        assert!(
+            t.iter()
+                .any(|l| l.contains("Shift-Tab") && l.contains("next permission mode")),
+            "{t:#?}"
+        );
         assert!(!t.iter().any(|l| l.trim() == "Commands"), "{t:#?}");
         assert!(a.editor.is_empty());
 
@@ -3208,12 +3596,23 @@ mod tests {
             Instant::now(),
         );
         let t = texts(&a.take_commits());
-        assert!(t.iter().any(|l| l.contains("Done  Expired tokens refresh")));
+        let top = t
+            .iter()
+            .position(|l| l.starts_with("╭─ ◆ Done ─"))
+            .unwrap_or_else(|| panic!("{t:#?}"));
+        assert!(t[top + 1].starts_with("│ Expired tokens refresh"), "{t:#?}");
+        assert!(t[top + 2].trim_end_matches('│').trim() == "│", "{t:#?}");
         assert!(
-            t.iter()
-                .any(|l| l.contains("4 model calls instead of 13") && l.contains("69% saved")),
+            t[top + 3].starts_with("│ ▰▰▰▰▱▱▱▱▱▱▱▱▱  4 model calls instead of 13   69% saved"),
             "{t:#?}"
         );
+        assert!(
+            t[top + 4].starts_with("│ 4 chains, 3 clean   13 steps   1m 12s"),
+            "{t:#?}"
+        );
+        assert!(t[top + 5].starts_with('╰'), "{t:#?}");
+        let w = t[top].chars().count();
+        assert!(t[top..].iter().all(|l| l.chars().count() == w), "{t:#?}");
     }
 
     #[test]
@@ -3450,7 +3849,7 @@ mod tests {
             .iter()
             .position(|l| l.starts_with("╭─ Run chain c2? ─"))
             .unwrap_or_else(|| panic!("{t:#?}"));
-        assert!(t[top + 1].contains("1 step change files, checkpointed first"), "{t:#?}");
+        assert!(t[top + 1].contains("1 step changes files, checkpointed first"), "{t:#?}");
         assert!(t[top + 2].trim_end_matches('│').trim() == "│", "{t:#?}");
         assert!(t[top + 3].starts_with("│ › y  Run it"), "{t:#?}");
         assert!(
@@ -3606,5 +4005,670 @@ mod tests {
             ..info()
         });
         assert_eq!(a.ctx_pct(), None, "a new model's window starts fresh");
+    }
+
+    // ------------------------------------------------------------------
+    // Welcome card, Done card, palette and pickers
+
+    fn welcome_app(width: usize, glyphs: &'static Glyphs) -> App {
+        let theme = Theme::builtin("ember", ColorDepth::None, glyphs);
+        let opts = AppOptions {
+            version: "0.1.0".into(),
+            ..AppOptions::default()
+        };
+        let mut a = App::new(theme, opts, width, 30);
+        a.set_session_info(info());
+        a.set_cap(6);
+        a
+    }
+
+    fn last_task() -> crate::LastTask {
+        crate::LastTask {
+            summary: "Paginate the /v1/keys listing".into(),
+            turns: 3,
+            baseline: 9,
+            age: "yesterday".into(),
+        }
+    }
+
+    /// Display column where `needle` starts in `line`.
+    fn col(line: &str, needle: &str) -> usize {
+        let at = line
+            .find(needle)
+            .unwrap_or_else(|| panic!("{needle:?} not in {line:?}"));
+        str_width(&line[..at])
+    }
+
+    #[test]
+    fn welcome_card_at_100_cols() {
+        let mut a = welcome_app(100, &Glyphs::UNICODE);
+        a.welcome();
+        let lines = a.take_commits();
+        let t = texts(&lines);
+        let top = t
+            .iter()
+            .position(|l| l.starts_with("╭─ ▲ prometheus 0.1.0 ─"))
+            .unwrap_or_else(|| panic!("{t:#?}"));
+        assert!(t.last().unwrap().starts_with('╰'), "{t:#?}");
+        for l in &lines[top..] {
+            assert_eq!(l.width(), a.usable(), "{:?}", l.plain_text());
+        }
+        let all = t.join("\n");
+        for needle in [
+            "Runs ahead of the model.",
+            "model  Opus 5.5 claude-code, subscription",
+            "(main)",
+            "chain  up to 6 steps per model call",
+            "Reading the rail",
+            "○ pending",
+            "✓ held",
+            "✗ surprise",
+            "↩ undone",
+            "Try  describe a bug, a failing test, or a small feature",
+        ] {
+            assert!(all.contains(needle), "{needle}: {all}");
+        }
+        assert!(!all.contains("Last session here"), "{all}");
+        // The legend is one column, beside the description.
+        let row = |needle: &str| t.iter().find(|l| l.contains(needle)).unwrap();
+        let legend = col(row("Reading the rail"), "Reading the rail");
+        for needle in ["○ pending", "✓ held", "✗ surprise", "↩ undone"] {
+            assert_eq!(col(row(needle), needle), legend, "{needle}: {t:#?}");
+        }
+        assert!(row("Reading the rail").contains("Runs ahead"), "{t:#?}");
+        assert_eq!(col(row("Runs ahead"), "Runs ahead"), 3, "{t:#?}");
+
+        let mut a = welcome_app(100, &Glyphs::UNICODE);
+        a.set_session_info(crate::SessionInfo {
+            last_task: Some(last_task()),
+            ..info()
+        });
+        a.welcome();
+        let t = texts(&a.take_commits());
+        let all = t.join("\n");
+        for needle in [
+            "Last session here",
+            "◆ Paginate the /v1/keys listing",
+            "3 model calls instead of 9  yesterday",
+        ] {
+            assert!(all.contains(needle), "{needle}: {all}");
+            let r = t.iter().find(|l| l.contains(needle)).unwrap();
+            assert_eq!(col(r, needle), legend, "{needle}: {t:#?}");
+        }
+    }
+
+    #[test]
+    fn welcome_card_narrow() {
+        let mut a = welcome_app(70, &Glyphs::UNICODE);
+        a.set_session_info(crate::SessionInfo {
+            last_task: Some(last_task()),
+            ..info()
+        });
+        a.welcome();
+        let lines = a.take_commits();
+        let t = texts(&lines);
+        assert!(t[0].starts_with("╭─ ▲ prometheus 0.1.0 ─"), "{t:#?}");
+        let all = t.join("\n");
+        assert!(!all.contains("Reading the rail"), "{all}");
+        assert!(!all.contains("Last session here"), "{all}");
+        assert!(all.contains("Opus 5.5") && all.contains("(main)"), "{all}");
+        assert!(all.contains("up to 6 steps per model call"), "{all}");
+        for l in &lines {
+            assert_eq!(l.width(), a.usable(), "{:?}", l.plain_text());
+        }
+
+        let mut a = welcome_app(45, &Glyphs::UNICODE);
+        a.welcome();
+        let lines = a.take_commits();
+        let t = texts(&lines);
+        assert_eq!(t.len(), 3, "{t:#?}");
+        assert!(!t.iter().any(|l| l.contains('╭') || l.contains('│')), "{t:#?}");
+        assert!(t[0].contains("▲ prometheus 0.1.0"), "{t:#?}");
+        assert!(t[1].contains("Opus 5.5"), "{t:#?}");
+        for l in &lines {
+            assert!(l.width() <= a.usable(), "{:?}", l.plain_text());
+        }
+    }
+
+    #[test]
+    fn welcome_only_once() {
+        let mut a = welcome_app(100, &Glyphs::UNICODE);
+        a.welcome();
+        a.welcome();
+        a.on_event(
+            Event::SessionStarted {
+                session_id: "s".into(),
+                model: "claude-code:opus".into(),
+                cwd: "/srv/code/tokenly".into(),
+                max_chain_len: 6,
+            },
+            Instant::now(),
+        );
+        let t = texts(&a.take_commits());
+        assert_eq!(
+            t.iter().filter(|l| l.contains("prometheus 0.1.0")).count(),
+            1,
+            "{t:#?}"
+        );
+
+        // Without an explicit welcome (`--resume`, the demo), the session
+        // start still shows it once.
+        let mut a = welcome_app(100, &Glyphs::UNICODE);
+        let started = Event::SessionStarted {
+            session_id: "s".into(),
+            model: "claude-code:opus".into(),
+            cwd: "/srv/code/tokenly".into(),
+            max_chain_len: 6,
+        };
+        a.on_event(started.clone(), Instant::now());
+        a.on_event(started, Instant::now());
+        let t = texts(&a.take_commits());
+        assert_eq!(
+            t.iter().filter(|l| l.contains("prometheus 0.1.0")).count(),
+            1,
+            "{t:#?}"
+        );
+    }
+
+    #[test]
+    fn welcome_and_done_cards_fit_and_go_ascii() {
+        for glyphs in [&Glyphs::UNICODE, &Glyphs::ASCII] {
+            for width in [30, 45, 50, 68, 79, 80, 100, 160] {
+                let mut a = welcome_app(width, glyphs);
+                a.set_session_info(crate::SessionInfo {
+                    cwd: "/srv/a/very/long/path/to/some/deeply/nested/project/tokenly".into(),
+                    branch: Some("feature/a-rather-long-branch-name-for-testing".into()),
+                    last_task: Some(crate::LastTask {
+                        summary: "A very long summary of what the last task did, much wider than the column".into(),
+                        ..last_task()
+                    }),
+                    ..info()
+                });
+                a.welcome();
+                start_task(&mut a);
+                a.on_event(
+                    Event::TaskFinished {
+                        summary: "Expired tokens now refresh inside load_session instead of logging the user out.".into(),
+                        stats: finished_stats(),
+                    },
+                    Instant::now(),
+                );
+                for l in a.take_commits() {
+                    assert!(
+                        l.width() <= a.usable(),
+                        "{width}: {:?} is {} wide",
+                        l.plain_text(),
+                        l.width()
+                    );
+                    if glyphs.ellipsis == Glyphs::ASCII.ellipsis {
+                        assert!(l.plain_text().is_ascii(), "{width}: {}", l.plain_text());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn done_card_matches_the_mockup() {
+        let theme = Theme::builtin("ember", ColorDepth::TrueColor, &Glyphs::UNICODE);
+        let mut a = App::new(theme, AppOptions::default(), 100, 30);
+        a.set_session_info(info());
+        start_task(&mut a);
+        a.on_event(
+            Event::TaskFinished {
+                summary: "Expired tokens now refresh inside load_session instead of logging the user out.".into(),
+                stats: SessionStats {
+                    turns: 3,
+                    turns_saved: 8,
+                    chains: 3,
+                    clean_chains: 2,
+                    steps_run: 11,
+                    input_tokens: 50_000,
+                    cached_input_tokens: 8_000,
+                    output_tokens: 3_200,
+                    wall_ms: 41_700,
+                    ..Default::default()
+                },
+            },
+            Instant::now(),
+        );
+        let lines = a.take_commits();
+        let t = texts(&lines);
+        let top = t
+            .iter()
+            .position(|l| l.starts_with("╭─ ◆ Done ─"))
+            .unwrap_or_else(|| panic!("{t:#?}"));
+        assert!(
+            t[top + 1].starts_with("│ Expired tokens now refresh inside load_session instead of logging the user out."),
+            "{t:#?}"
+        );
+        assert!(
+            t[top + 3].starts_with("│ ▰▰▰▱▱▱▱▱▱▱▱  3 model calls instead of 11   73% saved"),
+            "{t:#?}"
+        );
+        assert!(
+            t[top + 4].starts_with(
+                "│ 3 chains, 2 clean   11 steps   61.2k tokens   Opus 5.5, subscription   41.7s"
+            ),
+            "{t:#?}"
+        );
+        let border = a.theme.style(Role::Faint);
+        assert_eq!(lines[top].spans[0].style, border);
+        assert_eq!(lines[top + 1].spans[0].style, border);
+        let pass = a.theme.style(Role::Pass);
+        let glyph = lines[top].spans.iter().find(|s| s.text.contains('◆')).unwrap();
+        assert_eq!(glyph.style, pass);
+        let done = lines[top].spans.iter().find(|s| s.text.contains("Done")).unwrap();
+        assert_eq!(done.style.fg, pass.fg);
+    }
+
+    #[test]
+    fn done_card_wraps_whole_facts() {
+        let mut a = sized(60, 30);
+        start_task(&mut a);
+        a.on_event(
+            Event::TaskFinished {
+                summary: "Fixed".into(),
+                stats: SessionStats {
+                    turns: 3,
+                    turns_saved: 8,
+                    chains: 3,
+                    clean_chains: 2,
+                    steps_run: 11,
+                    input_tokens: 61_200,
+                    wall_ms: 41_700,
+                    ..Default::default()
+                },
+            },
+            Instant::now(),
+        );
+        let t = texts(&a.take_commits());
+        assert!(
+            t.iter().any(|l| l.starts_with("│ 3 chains, 2 clean   11 steps   61.2k tokens")),
+            "{t:#?}"
+        );
+        assert!(
+            t.iter().any(|l| l.starts_with("│ Opus 5.5, subscription   41.7s")),
+            "{t:#?}"
+        );
+    }
+
+    #[test]
+    fn done_card_is_per_task() {
+        let mut a = sized(100, 30);
+        start_task(&mut a);
+        a.on_event(
+            Event::TaskFinished {
+                summary: "First".into(),
+                stats: SessionStats {
+                    turns: 2,
+                    turns_saved: 3,
+                    chains: 1,
+                    clean_chains: 1,
+                    steps_run: 5,
+                    wall_ms: 10_000,
+                    ..Default::default()
+                },
+            },
+            Instant::now(),
+        );
+        let t = texts(&a.take_commits()).join("\n");
+        assert!(t.contains("2 model calls instead of 5   60% saved"), "{t}");
+
+        start_task(&mut a);
+        a.on_event(
+            Event::TaskFinished {
+                summary: "Second".into(),
+                stats: SessionStats {
+                    turns: 5,
+                    turns_saved: 10,
+                    chains: 3,
+                    clean_chains: 2,
+                    steps_run: 12,
+                    wall_ms: 25_000,
+                    ..Default::default()
+                },
+            },
+            Instant::now(),
+        );
+        let t = texts(&a.take_commits()).join("\n");
+        assert!(t.contains("3 model calls instead of 10   70% saved"), "{t}");
+        assert!(
+            t.contains("2 chains, 1 clean   7 steps   Opus 5.5, subscription   15.0s"),
+            "{t}"
+        );
+        // Status row 2 keeps the session totals.
+        let live = live_at(&a, Instant::now());
+        assert!(live.last().unwrap().contains("calls 5"), "{live:#?}");
+        assert!(live.last().unwrap().contains("saved 10 (67%)"), "{live:#?}");
+    }
+
+    #[test]
+    fn queued_follow_up_gets_own_card() {
+        let mut a = sized(100, 30);
+        start_task(&mut a);
+        type_str(&mut a, "and the docs");
+        a.on_key(key(KeyCode::Enter), false, Instant::now());
+        a.on_event(
+            Event::TaskFinished {
+                summary: "First".into(),
+                stats: SessionStats {
+                    turns: 2,
+                    turns_saved: 3,
+                    ..Default::default()
+                },
+            },
+            Instant::now(),
+        );
+        a.take_commits();
+        // The CLI asks for the next input: the queued follow-up goes out.
+        let (tx, mut rx) = oneshot::channel();
+        a.request_input(tx);
+        assert_eq!(rx.try_recv().unwrap(), UserInput::Text("and the docs".into()));
+        a.on_event(
+            Event::TaskFinished {
+                summary: "Second".into(),
+                stats: SessionStats {
+                    turns: 3,
+                    turns_saved: 3,
+                    ..Default::default()
+                },
+            },
+            Instant::now(),
+        );
+        let t = texts(&a.take_commits()).join("\n");
+        assert!(t.contains("│ Second"), "{t}");
+        assert!(t.contains("▰  1 model call"), "{t}");
+        assert!(!t.contains("instead of"), "{t}");
+    }
+
+    fn step_report(
+        id: &str,
+        kind: prometheus_protocol::StepKind,
+        status: prometheus_protocol::StepStatus,
+    ) -> prometheus_protocol::StepReport {
+        prometheus_protocol::StepReport {
+            id: id.into(),
+            kind,
+            verb: kind.as_str().into(),
+            summary: String::new(),
+            status,
+            predicates: vec![],
+            duration_ms: 5,
+            checkpoint: None,
+            output: None,
+        }
+    }
+
+    #[test]
+    fn done_card_lists_changed_files() {
+        use prometheus_protocol::{StepKind, StepStatus};
+        let mut a = sized(100, 30);
+        start_task(&mut a);
+        let now = Instant::now();
+        let chain: Chain = serde_json::from_str(
+            r#"{"steps":[
+                {"id":"s1","do":"edit","path":"src/auth/session.py","find":"x","replace":"y","expect":{"applied":1}},
+                {"id":"s2","do":"edit","path":"src/auth/old.py","find":"x","replace":"y","expect":{"applied":1}},
+                {"id":"s3","do":"shell","cmd":"pytest -q","expect":{"exit":0}}]}"#,
+        )
+        .unwrap();
+        a.on_event(
+            Event::ChainParsed {
+                chain_id: "c1".into(),
+                chain,
+            },
+            now,
+        );
+        for id in ["s1", "s2"] {
+            a.on_event(
+                Event::StepFinished {
+                    chain_id: "c1".into(),
+                    report: step_report(id, StepKind::Edit, StepStatus::Passed),
+                },
+                now,
+            );
+        }
+        a.on_event(
+            Event::StepFinished {
+                chain_id: "c1".into(),
+                report: step_report("s3", StepKind::Shell, StepStatus::Passed),
+            },
+            now,
+        );
+        a.on_event(
+            Event::ChainFinished {
+                report: ChainReport {
+                    chain_id: "c1".into(),
+                    note: String::new(),
+                    atomic: false,
+                    steps: vec![
+                        step_report("s1", StepKind::Edit, StepStatus::Passed),
+                        step_report("s2", StepKind::Edit, StepStatus::RolledBack),
+                        step_report("s3", StepKind::Shell, StepStatus::Passed),
+                    ],
+                    outcome: ChainOutcome::Clean,
+                    duration_ms: 5,
+                    model_text: String::new(),
+                },
+            },
+            now,
+        );
+        let write: Chain = serde_json::from_str(
+            r#"{"steps":[{"id":"s1","do":"write","path":"src/auth/tokens.py","content":"x","expect":{"file_exists":true}}]}"#,
+        )
+        .unwrap();
+        a.on_event(
+            Event::ChainParsed {
+                chain_id: "c2".into(),
+                chain: write,
+            },
+            now,
+        );
+        a.on_event(
+            Event::StepFinished {
+                chain_id: "c2".into(),
+                report: step_report("s1", StepKind::Write, StepStatus::Passed),
+            },
+            now,
+        );
+        a.on_event(
+            Event::TaskFinished {
+                summary: "Fixed".into(),
+                stats: finished_stats(),
+            },
+            now,
+        );
+        let t = texts(&a.take_commits());
+        let row = t
+            .iter()
+            .find(|l| l.contains("changed"))
+            .unwrap_or_else(|| panic!("{t:#?}"));
+        assert!(
+            row.starts_with("│ changed  src/auth/session.py   src/auth/tokens.py"),
+            "{row}"
+        );
+        assert!(!row.contains("old.py"), "{row}");
+
+        // The next task starts with nothing changed.
+        start_task(&mut a);
+        a.on_event(
+            Event::TaskFinished {
+                summary: "Nothing to do".into(),
+                stats: finished_stats(),
+            },
+            now,
+        );
+        let t = texts(&a.take_commits());
+        assert!(!t.iter().any(|l| l.contains("changed")), "{t:#?}");
+    }
+
+    #[test]
+    fn slash_palette_framed_hint() {
+        let mut a = sized(100, 30);
+        type_str(&mut a, "/");
+        let t = live_at(&a, Instant::now());
+        assert!(t[0].starts_with('╭') && t[1].starts_with("│ › /"), "{t:#?}");
+        assert!(t[2].starts_with('╰'), "{t:#?}");
+        assert!(
+            t[3].starts_with("  › /model [provider:model]"),
+            "{t:#?}"
+        );
+        let mode = t
+            .iter()
+            .find(|l| l.starts_with("    /mode [ask|auto|bypass]"))
+            .unwrap_or_else(|| panic!("{t:#?}"));
+        assert_eq!(
+            col(&t[3], "Show or switch the model"),
+            col(mode, "Choose when Prometheus asks before acting"),
+            "{t:#?}"
+        );
+        for c in commands::builtins() {
+            assert!(
+                t.iter().any(|l| l.contains(&format!("/{}", c.name))),
+                "{}: {t:#?}",
+                c.name
+            );
+        }
+        let last = t.last().unwrap();
+        assert!(
+            last.starts_with("  ↑ ↓ choose   tab complete   enter run"),
+            "{last}"
+        );
+        assert!(last.ends_with("esc close"), "{last}");
+        assert!(!t.iter().any(|l| l.contains("mode auto")), "{t:#?}");
+        assert!(!t.iter().any(|l| l.contains("enter send")), "{t:#?}");
+
+        // The selection moves with the arrows; the status rows come back
+        // once the palette closes.
+        a.on_key(key(KeyCode::Down), false, Instant::now());
+        let t = live_at(&a, Instant::now());
+        assert!(t[3].starts_with("    /model"), "{t:#?}");
+        assert!(t[4].starts_with("  › /cap <n>"), "{t:#?}");
+        a.on_key(key(KeyCode::Esc), false, Instant::now());
+        let t = live_at(&a, Instant::now());
+        assert!(t.iter().any(|l| l.contains("mode auto")), "{t:#?}");
+
+        // Selected row: mark and name in ember, name bold.
+        let theme = Theme::builtin("ember", ColorDepth::TrueColor, &Glyphs::UNICODE);
+        let mut c = App::new(theme, AppOptions::default(), 100, 30);
+        type_str(&mut c, "/");
+        let (live, _) = c.render_live(Instant::now());
+        let name = live[3].spans.iter().find(|s| s.text == "/model").unwrap();
+        assert_eq!(name.style, c.theme.style(Role::Accent).bold());
+        let args = live[3]
+            .spans
+            .iter()
+            .find(|s| s.text.contains("[provider:model]"))
+            .unwrap();
+        assert_eq!(args.style, c.theme.style(Role::Muted));
+    }
+
+    #[test]
+    fn picker_columns_align() {
+        let theme = Theme::builtin("ember", ColorDepth::TrueColor, &Glyphs::UNICODE);
+        let mut a = App::new(theme, AppOptions::default(), 100, 30);
+        a.set_session_info(info());
+        let item = |label: &str, cols: &[&str]| PickItem {
+            label: label.into(),
+            hint: String::new(),
+            columns: cols.iter().map(|c| c.to_string()).collect(),
+        };
+        let (tx, _rx) = oneshot::channel();
+        a.open_picker(
+            "Choose a model",
+            vec![
+                item("Opus 5.5", &["claude-code", "subscription", "current"]),
+                item("Sonnet 5.5", &["claude-code", "subscription"]),
+                item("gpt-5.1", &["openrouter", "api key"]),
+            ],
+            tx,
+        );
+        let (live, _) = a.render_live(Instant::now());
+        let t = texts(&live);
+        let row = |needle: &str| t.iter().find(|l| l.contains(needle)).unwrap().clone();
+        let (opus, sonnet, gpt) = (row("Opus 5.5"), row("Sonnet 5.5"), row("gpt-5.1"));
+        assert!(opus.starts_with("  › Opus 5.5"), "{t:#?}");
+        assert!(sonnet.starts_with("    Sonnet 5.5"), "{t:#?}");
+        assert_eq!(col(&opus, "claude-code"), col(&gpt, "openrouter"), "{t:#?}");
+        assert_eq!(col(&sonnet, "claude-code"), col(&gpt, "openrouter"), "{t:#?}");
+        assert_eq!(col(&opus, "subscription"), col(&gpt, "api key"), "{t:#?}");
+        assert!(col(&opus, "current") > col(&opus, "subscription"), "{t:#?}");
+        let r = live.iter().find(|l| l.plain_text().contains("Opus")).unwrap();
+        let current = r.spans.iter().find(|s| s.text == "current").unwrap();
+        assert_eq!(current.style, a.theme.style(Role::Pass));
+        let route = r.spans.iter().find(|s| s.text == "claude-code").unwrap();
+        assert_eq!(route.style, a.theme.style(Role::Muted));
+        // A hint row replaces both status rows.
+        let last = t.last().unwrap();
+        assert!(last.starts_with("  ↑ ↓ choose   enter select"), "{last}");
+        assert!(last.ends_with("esc close"), "{last}");
+        assert!(!t.iter().any(|l| l.contains("mode auto")), "{t:#?}");
+        for l in &live {
+            assert!(l.width() <= a.usable());
+        }
+    }
+
+    #[test]
+    fn plain_mode_bypass_confirm_is_printed_and_needs_yes() {
+        let theme = Theme::builtin("ember", ColorDepth::None, &Glyphs::UNICODE);
+        let opts = AppOptions {
+            plain: true,
+            ..AppOptions::default()
+        };
+        let mut a = App::new(theme, opts, 100, 1000);
+        let now = Instant::now();
+        let (tx, mut rx) = oneshot::channel();
+        a.request_input(tx);
+
+        a.on_line("/mode bypass", now);
+        assert_eq!(a.mode(), Auto);
+        // Wrapped to the width: compare the words.
+        let t = texts(&a.take_commits()).join(" ");
+        let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(t.contains("Switch to bypass?"), "{t}");
+        assert!(t.contains("including steps that cannot be undone"), "{t}");
+        assert!(t.contains("Type yes to switch"), "{t}");
+
+        // A line that is not an answer stays in auto and is still sent.
+        a.on_line("yellow paint everywhere", now);
+        assert_eq!(a.mode(), Auto);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            UserInput::Text("yellow paint everywhere".into())
+        );
+        assert!(texts(&a.take_commits()).join("\n").contains("Stayed in auto"));
+
+        // `n` stays and is not sent anywhere.
+        a.on_line("/mode bypass", now);
+        a.on_line("n", now);
+        assert_eq!(a.mode(), Auto);
+        assert!(a.queued.is_empty(), "{:?}", a.queued);
+
+        a.on_line("/mode bypass", now);
+        a.on_line("yes", now);
+        assert_eq!(a.mode(), Bypass);
+        assert!(a.queued.is_empty(), "{:?}", a.queued);
+    }
+
+    #[test]
+    fn stale_a_never_lowers_the_mode() {
+        let mut a = sized(100, 30);
+        a.mode_cell.set(Ask);
+        let mut rx = ask_c2(&mut a, "");
+        // Bypass was switched on while the prompt waited.
+        a.mode_cell.set(Bypass);
+        a.on_key(key(KeyCode::Char('a')), false, Instant::now());
+        assert!(rx.try_recv().unwrap());
+        assert_eq!(a.mode(), Bypass);
+    }
+
+    #[test]
+    fn mode_argument_ignores_case() {
+        let mut a = sized(100, 30);
+        type_str(&mut a, "/mode ASK");
+        a.on_key(key(KeyCode::Enter), false, Instant::now());
+        assert_eq!(a.mode(), Ask);
+        assert!(a.hint.is_none(), "{:?}", a.hint);
     }
 }
