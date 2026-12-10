@@ -87,6 +87,10 @@ prometheus-core       Agent: turn loop, context building (stable prefix + append
                       generate.rs: the parallel `generate` step (parts written by
                       concurrent side calls on a second adapter, metered via UsageMeter;
                       opt-in with `[agent] generate = true`)
+                      skills.rs: skills in Claude Code's SKILL.md format (built-in
+                      `skill-builder`, ~/.prometheus/skills, .prometheus/skills, .claude/skills);
+                      names + descriptions in the prompt, the read-only `skill` step loads one,
+                      `/skills` and `prometheus skills` list/show/scaffold
 prometheus-plugin     PluginHost: spawns plugins, JSON-RPC over stdio, wraps each as an Extension
 prometheus-web        built-in `fetch` (URL -> readable markdown, full text saved under logs/web/)
                       and `search` (Brave Search / Tavily / SearXNG API the user configured),
@@ -155,6 +159,8 @@ threshold.
 | `~/.prometheus/AGENTS.md` | optional instructions for every project; in the system prompt before the project's |
 | `<ws>/.prometheus/config.toml` | project config (overrides global) |
 | `<ws>/AGENTS.md`, else `<ws>/CLAUDE.md` | project instructions in the system prompt (40 KB cap with the user file; `agent.project_instructions = false` turns both off) |
+| `~/.prometheus/skills/<name>/SKILL.md` | user skills, offered in every project |
+| `<ws>/.prometheus/skills/<name>/SKILL.md`, `<ws>/.claude/skills/<name>/SKILL.md` | project skills (override user skills of the same name); `agent.skills = false` turns skills off |
 | `<ws>/.prometheus/notes.md` | one line per surprise; loaded into the stable prefix |
 | `<ws>/.prometheus/logs/<chain>-<step>.log` | full step output |
 | `<ws>/.prometheus/logs/bg-<name>.log` | output of a background process (`shell` with `background`) |

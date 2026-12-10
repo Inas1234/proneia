@@ -19,6 +19,7 @@ pub mod notes;
 pub mod prompt;
 pub mod savings;
 pub mod session;
+pub mod skills;
 pub mod stream;
 
 pub use adaptive::{Adjustment, CapMode, ChainLength, ModelRecord, ModelsStore};
@@ -27,6 +28,7 @@ pub use agent::{
     looks_like_chain,
 };
 pub use generate::GenerateTool;
+pub use skills::SkillsExtension;
 pub use meter::{SideCall, UsageMeter};
 pub use stream::StepExtractor;
 pub use config::{

@@ -97,6 +97,12 @@ enum Cmd {
         #[arg(long)]
         init: bool,
     },
+    /// List skills, show one, or create one: `skills`, `skills show <name>`,
+    /// `skills new [--global] <name> [description]`.
+    Skills {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Run a fixed task suite with and without run-ahead and compare calls, tokens and cost.
     Bench {
         /// Comma-separated task names (default: all).
@@ -142,6 +148,7 @@ async fn real_main(cli: Cli) -> Result<()> {
         Some(Cmd::Status) => return status(&cli, &workspace).await,
         Some(Cmd::Demo { speed }) => return demo(*speed),
         Some(Cmd::Sessions) => return sessions(&workspace),
+        Some(Cmd::Skills { args }) => return skills_cmd(&workspace, args),
         Some(Cmd::Config { init }) => return config_cmd(&workspace, *init),
         Some(Cmd::Bench { tasks, only, timeout, max_calls }) => {
             let limits = bench::run::Limits {
@@ -321,6 +328,23 @@ fn web_extension(opts: &prometheus_core::WebOptions, plugins: &[Arc<dyn Extensio
     (!web.is_empty()).then(|| Arc::new(web) as Arc<dyn Extension>)
 }
 
+/// `prometheus skills ...`: the `/skills` command outside a session.
+fn skills_cmd(workspace: &Path, args: &[String]) -> Result<()> {
+    let ext = prometheus_core::SkillsExtension::new(prometheus_core::prometheus_home(), workspace);
+    println!("{}", ext.command(&args.join(" "))?);
+    Ok(())
+}
+
+/// The skills (`skill` step, prompt list, `/skills`), unless
+/// `[agent] skills = false` or a plugin already provides a `skill` tool.
+fn skills_extension(settings: &Settings, workspace: &Path, plugins: &[Arc<dyn Extension>]) -> Option<Arc<dyn Extension>> {
+    use prometheus_core::skills::TOOL;
+    let taken = plugins.iter().any(|e| e.tools().iter().any(|t| t.name == TOOL));
+    (settings.agent.skills && !taken).then(|| {
+        Arc::new(prometheus_core::SkillsExtension::new(prometheus_core::prometheus_home(), workspace)) as Arc<dyn Extension>
+    })
+}
+
 fn build_parts(
     settings: &Settings,
     workspace: &Path,
@@ -330,6 +354,9 @@ fn build_parts(
     let mut extensions = extensions;
     if let Some(web) = web_extension(&settings.agent.web, &extensions) {
         extensions.push(web);
+    }
+    if let Some(skills) = skills_extension(settings, workspace, &extensions) {
+        extensions.push(skills);
     }
     let checkpoints = Arc::new(GitCheckpoints::new(workspace));
     let meter = Arc::new(UsageMeter::new());
@@ -1426,7 +1453,7 @@ mod tests {
         let ws = tempfile::tempdir().unwrap();
         let mode = || ModeCell::new(PermissionMode::AskMutating);
         let tools = |p: &Parts| -> Vec<(String, SideEffect)> {
-            p.extensions.iter().flat_map(|e| e.tools()).map(|t| (t.name, t.side_effect)).collect()
+            p.extensions.iter().flat_map(|e| e.tools()).filter(|t| t.name != "skill").map(|t| (t.name, t.side_effect)).collect()
         };
         let s = settings_for("anthropic:claude-sonnet-5-5");
         let parts = build_parts(&s, ws.path(), Vec::new(), mode()).unwrap();

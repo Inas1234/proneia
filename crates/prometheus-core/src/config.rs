@@ -23,6 +23,7 @@ use toml::{Table, Value};
 /// max_output_tokens = 32000  # default: the model's own (64000 for current Claude)
 /// generate = false       # offer the parallel `generate` step (when the model supports it)
 /// project_instructions = true  # read AGENTS.md (or CLAUDE.md) and ~/.prometheus/AGENTS.md
+/// skills = true         # offer skills (`skill` step, `/skills`); see crate::skills
 ///
 /// [web]                  # the built-in `fetch` and `search` steps
 /// enabled = true
@@ -51,6 +52,10 @@ pub struct AgentOptions {
     /// [`crate::instructions`]). On by default.
     #[serde(default = "yes")]
     pub project_instructions: bool,
+    /// Offer skills: the `skill` step, their list in the system prompt and
+    /// `/skills` (see [`crate::skills`]). On by default.
+    #[serde(default = "yes")]
+    pub skills: bool,
     /// The `[web]` table: the built-in `fetch` and `search` steps.
     #[serde(default)]
     pub web: WebOptions,
@@ -107,6 +112,7 @@ impl Default for AgentOptions {
             max_output_tokens: None,
             generate: false,
             project_instructions: true,
+            skills: true,
             web: WebOptions::default(),
         }
     }
@@ -203,6 +209,9 @@ fn agent_options(t: &Table) -> Result<AgentOptions> {
             o.project_instructions = v
                 .as_bool()
                 .context("agent.project_instructions must be true or false")?;
+        }
+        if let Some(v) = agent.get("skills") {
+            o.skills = v.as_bool().context("agent.skills must be true or false")?;
         }
     }
     Ok(o)
