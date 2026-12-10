@@ -30,7 +30,7 @@ pub use generate::GenerateTool;
 pub use meter::{SideCall, UsageMeter};
 pub use stream::StepExtractor;
 pub use config::{
-    AgentOptions, Settings, load_config, load_settings, load_settings_from, prometheus_home,
+    AgentOptions, Settings, WebOptions, load_config, load_settings, load_settings_from, prometheus_home,
 };
 pub use session::{
     SessionHeader, SessionRecord, list_sessions, read_events, read_records, session_path,

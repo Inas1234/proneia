@@ -1022,6 +1022,7 @@ pub fn target_of(a: &Action) -> String {
         | Action::MultiEdit { path, .. }
         | Action::Write { path, .. } => path.clone(),
         Action::Finish { summary } => summary.clone(),
+        Action::Custom { tool, args } if tool == "fetch" || tool == "search" => web_target(tool, args),
         Action::Custom { args, .. } => args
             .values()
             .find_map(|v| v.as_str().map(str::to_owned))
@@ -1033,6 +1034,24 @@ pub fn target_of(a: &Action) -> String {
             }),
     };
     sanitize(&t)
+}
+
+/// The built-in web steps: `fetch` shows its URL (plus `selector` and
+/// `lines`), `search` its query in quotes.
+fn web_target(tool: &str, args: &serde_json::Map<String, serde_json::Value>) -> String {
+    let s = |k: &str| args.get(k).and_then(|v| v.as_str()).map(str::trim).filter(|v| !v.is_empty());
+    if tool == "search" {
+        return s("query").map(|q| format!("\"{q}\"")).unwrap_or_default();
+    }
+    let mut t = s("url").unwrap_or_default().to_owned();
+    if let Some(sel) = s("selector") {
+        t.push_str(&format!(" {sel}"));
+    }
+    if let Some(l) = args.get("lines").filter(|v| !v.is_null()) {
+        let l = l.as_str().map(str::to_owned).unwrap_or_else(|| l.to_string());
+        t.push_str(&format!(" [{l}]"));
+    }
+    t
 }
 
 /// The compact human form of a step's prediction.
@@ -1162,6 +1181,28 @@ mod tests {
             checkpoint: None,
             output: None,
         }
+    }
+
+    #[test]
+    fn web_steps_show_their_url_and_query() {
+        let c: Chain = serde_json::from_str(
+            r##"{"steps":[
+              {"id":"s1","do":"search","query":"serde flatten enum","count":3},
+              {"id":"s2","do":"fetch","url":"https://serde.rs/attributes.html"},
+              {"id":"s3","do":"fetch","url":"https://docs.rs/x","selector":"#main","lines":"200-400"},
+              {"id":"s4","do":"http_get","url":"https://a.b"}]}"##,
+        )
+        .unwrap();
+        let t: Vec<String> = c.steps.iter().map(|s| target_of(&s.action)).collect();
+        assert_eq!(
+            t,
+            [
+                "\"serde flatten enum\"",
+                "https://serde.rs/attributes.html",
+                "https://docs.rs/x #main [200-400]",
+                "https://a.b"
+            ]
+        );
     }
 
     #[test]

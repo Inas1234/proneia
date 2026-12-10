@@ -1536,12 +1536,28 @@ impl Executor {
             }
         };
         match result {
-            Ok(Ok(out)) => StepRun {
-                output: out.output,
-                exit_code: out.exit_code,
-                log: true,
-                ..StepRun::default()
-            },
+            Ok(Ok(out)) => {
+                let mut run = StepRun {
+                    output: out.output,
+                    exit_code: out.exit_code,
+                    log: true,
+                    ..StepRun::default()
+                };
+                // An observe tool comes back like a `read`: whole up to
+                // READ_MAX_LINES, not cut to the shell's head and tail.
+                if self.tools.get(tool).is_some_and(|(_, t)| t.observe) {
+                    let total = run.output.lines().count();
+                    if total > READ_MAX_LINES {
+                        let head: Vec<&str> = run.output.lines().take(READ_MAX_LINES).collect();
+                        run.shown = Some(head.join("\n"));
+                        run.capped = true;
+                        run.note = Some(format!("first {READ_MAX_LINES} of {total} lines"));
+                    } else {
+                        run.shown = Some(run.output.clone());
+                    }
+                }
+                run
+            }
             Ok(Err(e)) => StepRun::failed(format!("{tool} failed: {e:#}")),
             Err(why) => StepRun::failed(why),
         }

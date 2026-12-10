@@ -983,6 +983,27 @@ impl Extension for Ext {
 }
 
 #[tokio::test]
+async fn observe_tool_output_comes_back_whole_like_a_read() {
+    let d = tempfile::tempdir().unwrap();
+    let ex = Executor::new(
+        d.path(),
+        config(),
+        Arc::new(MockChecker),
+        Arc::new(NoopCheckpoints::new()),
+        vec![Arc::new(Ext)],
+    )
+    .unwrap();
+    // Far more lines than the shell head/tail window.
+    let text: String = (1..=150).map(|i| format!("l{i}\\n")).collect();
+    let c = format!(r#"{{"steps":[{{"id":"s1","do":"shout","text":"{text}"}}]}}"#);
+    let r = run(&ex, chain(&c), &Events::default()).await;
+    assert_eq!(r.outcome, ChainOutcome::Clean, "{}", r.model_text);
+    let shown = r.model_text.split("--- s1 shout ---\n").nth(1).unwrap();
+    assert_eq!(shown.lines().count(), 150, "{}", r.model_text);
+    assert!(shown.contains("\nL75\n") && !shown.contains("omitted"), "{}", r.model_text);
+}
+
+#[tokio::test]
 async fn extensions_provide_tools_predicates_and_hooks() {
     let d = tempfile::tempdir().unwrap();
     let ex = Executor::new(

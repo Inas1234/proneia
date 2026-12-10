@@ -186,6 +186,37 @@ fn tools_section(tools: &[ToolSpec]) -> String {
     for t in tools {
         out.push_str(&format!("- `{}`: {}\n", t.name, one_line(&t.description)));
     }
+    out.push_str(&web_guidance(tools));
+    out
+}
+
+/// How to use the built-in web steps (`prometheus-web`), when offered.
+fn web_guidance(tools: &[ToolSpec]) -> String {
+    let has = |name: &str| tools.iter().any(|t| t.name == name);
+    let (fetch, search) = (has("fetch"), has("search"));
+    if !fetch && !search {
+        return String::new();
+    }
+    let mut out = String::from("\nWeb access:\n");
+    if search {
+        out.push_str(
+            "- To look something up, `search` first, then `fetch` the best result. Prefer official sources: \
+             the project's own documentation and repository, the language or package registry docs (docs.rs, \
+             pkg.go.dev, MDN, ...), release notes and changelogs, over blogs, forums and copies.\n",
+        );
+    }
+    if fetch {
+        out.push_str(
+            "- `fetch` returns a page as markdown, and JSON or plain text as it is. A long page shows its first \
+             lines and saves the whole text under `.prometheus/logs/web/`: `read` that file with `lines`, or \
+             `fetch` again with `lines` or a CSS `selector`, for the rest. Use `fetch`, not `curl`, to read web \
+             pages and APIs.\n",
+        );
+    }
+    out.push_str(
+        "- Web steps change nothing, but you see their output only when the chain ends. End the chain after \
+         them when the next steps depend on what they find.\n",
+    );
     out
 }
 
@@ -658,6 +689,28 @@ mod tests {
         assert_eq!(&with[..at], &without[..at], "the fixed part is unchanged");
         assert!(at < with.find("## Notes from earlier sessions").unwrap());
         assert!(with.contains("### `AGENTS.md` (this project)\n\nBuild with `just build`. {{workspace}}"), "file text is not templated");
+    }
+
+    #[test]
+    fn web_steps_get_guidance_only_when_offered() {
+        let ws = tempfile::tempdir().unwrap();
+        let config = Config::default();
+        let spec = |name: &str| ToolSpec {
+            name: name.into(),
+            description: "d".into(),
+            args_schema: serde_json::Value::Null,
+            side_effect: SideEffect::ReadOnly,
+            observe: true,
+        };
+        let render = |tools: &[ToolSpec]| render_system_prompt(&PromptInputs { tools, ..inputs(ws.path(), &config, Tier::Tool, 8) });
+        let none = render(&[]);
+        assert!(!none.contains("Web access:"));
+        let both = render(&[spec("fetch"), spec("search")]);
+        assert!(both.contains("\nWeb access:\n- To look something up, `search` first, then `fetch` the best result."));
+        assert!(both.contains("saves the whole text under `.prometheus/logs/web/`"));
+        assert!(both.contains("Prefer official sources"));
+        let fetch_only = render(&[spec("fetch")]);
+        assert!(fetch_only.contains("Web access:") && !fetch_only.contains("`search` first"));
     }
 
     #[test]
