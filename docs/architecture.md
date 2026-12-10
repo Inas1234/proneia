@@ -73,7 +73,9 @@ prometheus-expect     BuiltinChecker: ExpectationChecker (exit, contains, matche
 prometheus-checkpoint GitCheckpoints: CheckpointBackend (hidden refs + temporary index; shadow repo for non-git dirs)
 prometheus-exec       Executor: ChainRunner. Validates, classifies, approves, checkpoints,
                       runs steps, checks expectations, stops on the first surprise, rolls back,
-                      truncates output, writes logs, renders the model-facing result text
+                      truncates output, writes logs, renders the model-facing result text;
+                      procs.rs: background processes (`shell` + `background`, `logs`, `stop`),
+                      killed as whole trees (Job Object / process group) on stop, cancel, exit
 prometheus-models     adapters: anthropic (API key), claude_code (subscription via CLI),
                       openai (OpenAI-compatible), gemini; parse.rs (tolerant chain parser);
                       registry.rs (provider:model -> adapter); auth.rs (stored keys, login)
@@ -127,6 +129,7 @@ model is done.
 | `<ws>/.prometheus/config.toml` | project config (overrides global) |
 | `<ws>/.prometheus/notes.md` | one line per surprise; loaded into the stable prefix |
 | `<ws>/.prometheus/logs/<chain>-<step>.log` | full step output |
+| `<ws>/.prometheus/logs/bg-<name>.log` | output of a background process (`shell` with `background`) |
 | `<ws>/.prometheus/sessions/<id>.jsonl` | event log, used for resume and replay |
 | `refs/prometheus/<task-id>/<chain>-<step>` | checkpoints (git) |
 

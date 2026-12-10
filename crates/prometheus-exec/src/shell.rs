@@ -18,6 +18,16 @@ use crate::output::clean_line;
 const DRAIN_GRACE: Duration = Duration::from_millis(300);
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 
+/// Environment for commands: no color, no pager, no prompts, unbuffered.
+pub(crate) const SHELL_ENV: &[(&str, &str)] = &[
+    ("NO_COLOR", "1"),
+    ("CLICOLOR", "0"),
+    ("PAGER", "cat"),
+    ("GIT_PAGER", "cat"),
+    ("GIT_TERMINAL_PROMPT", "0"),
+    ("PYTHONUNBUFFERED", "1"),
+];
+
 #[derive(Debug, Clone)]
 pub struct Shell {
     pub program: PathBuf,
@@ -141,12 +151,7 @@ pub async fn run_shell(
         .stdin(Stdio::null())
         .stdout(writer)
         .stderr(writer2)
-        .env("NO_COLOR", "1")
-        .env("CLICOLOR", "0")
-        .env("PAGER", "cat")
-        .env("GIT_PAGER", "cat")
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("PYTHONUNBUFFERED", "1")
+        .envs(SHELL_ENV.iter().copied())
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);

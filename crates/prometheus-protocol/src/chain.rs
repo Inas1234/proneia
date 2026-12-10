@@ -68,7 +68,9 @@ pub enum Action {
     Read { path: String, lines: Option<LineRange> },
     /// `observe: true` means the model needs the output; it is buffered and
     /// returned when the chain ends, and the expectation becomes optional.
-    Shell { cmd: String, observe: bool, timeout_secs: Option<u64> },
+    /// `background: Some(..)` starts a long-lived process instead: the step
+    /// ends when it is ready and the process keeps running.
+    Shell { cmd: String, observe: bool, timeout_secs: Option<u64>, background: Option<Background> },
     Edit { path: String, find: String, replace: String },
     Write { path: String, content: String },
     Finish { summary: String },
@@ -102,6 +104,7 @@ impl Action {
         match self {
             Action::Read { path, lines: Some(r) } => format!("read {path} [{}-{}]", r.start, r.end),
             Action::Read { path, lines: None } => format!("read {path}"),
+            Action::Shell { cmd, background: Some(b), .. } => format!("shell {cmd} (background {})", b.name),
             Action::Shell { cmd, .. } => format!("shell {cmd}"),
             Action::Edit { path, .. } => format!("edit {path}"),
             Action::Write { path, .. } => format!("write {path}"),
@@ -113,6 +116,42 @@ impl Action {
     /// Is this an observe step (its output must reach the model)?
     pub fn is_observe(&self) -> bool {
         matches!(self, Action::Read { .. } | Action::Shell { observe: true, .. })
+    }
+}
+
+/// A `shell` step that starts a background process: `"background": "web"`
+/// (or `true`, which names it after the step id) plus an optional `"ready"`
+/// condition. Later `logs` and `stop` steps refer to it by name.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Background {
+    pub name: String,
+    /// When the step passes. `None`: shortly after start, if still running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ready: Option<Ready>,
+}
+
+/// Readiness of a background process. Every condition given must hold.
+/// `"ready": "<regex>"` is short for `{"output": "<regex>"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Ready {
+    /// Regex the process's output must match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    /// A local TCP port that must accept connections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+    /// A URL that must answer (any HTTP response).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// How long to wait; the step surprises after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
+}
+
+impl Ready {
+    /// No condition at all (a timeout alone checks nothing).
+    pub fn is_empty(&self) -> bool {
+        self.output.is_none() && self.port.is_none() && self.url.is_none()
     }
 }
 
@@ -191,6 +230,7 @@ impl<'de> Deserialize<'de> for Step {
                 cmd: take_str(&mut obj, "cmd")?,
                 observe: obj.remove("observe").and_then(|v| v.as_bool()).unwrap_or(false),
                 timeout_secs: obj.remove("timeout_secs").and_then(|v| v.as_u64()),
+                background: take_background(&mut obj, &id).map_err(D::Error::custom)?,
             },
             "edit" => Action::Edit {
                 path: take_str(&mut obj, "path")?,
@@ -213,6 +253,26 @@ impl<'de> Deserialize<'de> for Step {
     }
 }
 
+/// `background` and `ready` of a shell step.
+fn take_background(obj: &mut Map<String, Value>, id: &str) -> Result<Option<Background>, String> {
+    let name = match obj.remove("background") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => None,
+        Some(Value::Bool(true)) => Some(id.to_owned()),
+        Some(Value::String(s)) if !s.trim().is_empty() => Some(s.trim().to_owned()),
+        Some(_) => return Err(format!("step {id}: `background` must be a process name or true")),
+    };
+    let ready = match obj.remove("ready") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(s)) => Some(Ready { output: Some(s), ..Ready::default() }),
+        Some(v) => Some(serde_json::from_value::<Ready>(v).map_err(|e| format!("step {id}: `ready`: {e}"))?),
+    };
+    match (name, ready) {
+        (None, Some(_)) => Err(format!("step {id}: `ready` needs `background`")),
+        (None, None) => Ok(None),
+        (Some(name), ready) => Ok(Some(Background { name, ready })),
+    }
+}
+
 impl Serialize for Step {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let mut m = Map::new();
@@ -225,13 +285,19 @@ impl Serialize for Step {
                     m.insert("lines".into(), format!("{}-{}", r.start, r.end).into());
                 }
             }
-            Action::Shell { cmd, observe, timeout_secs } => {
+            Action::Shell { cmd, observe, timeout_secs, background } => {
                 m.insert("cmd".into(), cmd.clone().into());
                 if *observe {
                     m.insert("observe".into(), true.into());
                 }
                 if let Some(t) = timeout_secs {
                     m.insert("timeout_secs".into(), (*t).into());
+                }
+                if let Some(b) = background {
+                    m.insert("background".into(), b.name.clone().into());
+                    if let Some(r) = &b.ready {
+                        m.insert("ready".into(), serde_json::to_value(r).map_err(serde::ser::Error::custom)?);
+                    }
                 }
             }
             Action::Edit { path, find, replace } => {
@@ -304,5 +370,29 @@ mod tests {
             _ => panic!(),
         }
         assert_eq!(c.steps[1].action, Action::Read { path: "f".into(), lines: Some(LineRange { start: 3, end: 9 }) });
+    }
+
+    #[test]
+    fn background_shell_parses_and_round_trips() {
+        let c: Chain = serde_json::from_str(
+            r#"{"steps":[{"id":"s1","do":"shell","cmd":"npm run dev","background":"web",
+                          "ready":{"output":"Local:","port":5173,"timeout_secs":60}},
+                         {"id":"s2","do":"shell","cmd":"x","background":true,"ready":"up"},
+                         {"id":"s3","do":"shell","cmd":"y"}]}"#,
+        )
+        .unwrap();
+        let Action::Shell { background: Some(b), .. } = &c.steps[0].action else { panic!() };
+        assert_eq!(b.name, "web");
+        let r = b.ready.as_ref().unwrap();
+        assert_eq!((r.output.as_deref(), r.port, r.url.as_deref(), r.timeout_secs), (Some("Local:"), Some(5173), None, Some(60)));
+        let Action::Shell { background: Some(b), .. } = &c.steps[1].action else { panic!() };
+        assert_eq!(b.name, "s2");
+        assert_eq!(b.ready.as_ref().unwrap().output.as_deref(), Some("up"));
+        assert!(matches!(&c.steps[2].action, Action::Shell { background: None, .. }));
+        assert_eq!(c.steps[0].action.summary(), "shell npm run dev (background web)");
+        let again: Chain = serde_json::from_value(serde_json::to_value(&c).unwrap()).unwrap();
+        assert_eq!(c, again);
+        let bad = serde_json::from_str::<Chain>(r#"{"steps":[{"id":"s1","do":"shell","cmd":"x","ready":"up"}]}"#);
+        assert!(bad.unwrap_err().to_string().contains("`ready` needs `background`"));
     }
 }

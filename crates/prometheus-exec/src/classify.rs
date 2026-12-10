@@ -103,6 +103,9 @@ const NESTED_EXEC: &[&str] = &[
 ///   makes a segment at least reversible. A command that nests another
 ///   command line (`$(...)`, `bash -c`, `xargs`, ...) is also checked as a
 ///   whole against `*<irreversible pattern>`.
+///   A `background` shell step is classified by its command the same way;
+///   git checkpoints do not stop the process it starts.
+/// - `logs` and `stop` (background processes): read-only.
 /// - custom tools: their `ToolSpec.side_effect`; unknown tools compensable.
 pub struct GlobClassifier {
     irreversible: GlobSet,
@@ -209,6 +212,11 @@ impl Classifier for GlobClassifier {
             Action::Read { .. } | Action::Finish { .. } => SideEffect::ReadOnly,
             Action::Edit { path, .. } | Action::Write { path, .. } => self.path_class(path),
             Action::Shell { cmd, .. } => self.classify_command(cmd),
+            Action::Custom { tool, .. }
+                if tool == crate::procs::LOGS_TOOL || tool == crate::procs::STOP_TOOL =>
+            {
+                SideEffect::ReadOnly
+            }
             Action::Custom { tool, .. } => self
                 .tools
                 .get(tool)

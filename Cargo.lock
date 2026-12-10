@@ -976,11 +976,13 @@ dependencies = [
  "os_pipe",
  "prometheus-checkpoint",
  "prometheus-protocol",
+ "regex",
  "serde",
  "serde_json",
  "similar",
  "tempfile",
  "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

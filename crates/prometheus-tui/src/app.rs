@@ -278,6 +278,7 @@ pub struct App {
     hint: Option<(String, Role, Instant)>,
     cancelling: bool,
     cancel: Option<Cancel>,
+    background: Option<crate::BackgroundLister>,
     pub quit: bool,
 }
 
@@ -325,12 +326,18 @@ impl App {
             hint: None,
             cancelling: false,
             cancel: None,
+            background: None,
             quit: false,
         }
     }
 
     pub fn set_cancel(&mut self, c: Option<Cancel>) {
         self.cancel = c;
+    }
+
+    /// Where the row of running background processes comes from.
+    pub fn set_background(&mut self, f: Option<crate::BackgroundLister>) {
+        self.background = f;
     }
 
     pub fn set_history(&mut self, h: Vec<String>) {
@@ -2193,6 +2200,14 @@ impl App {
             status_hint = Some(status::mode_hint(t, w, m));
         }
 
+        if !hide_status
+            && let Some(list) = &self.background
+        {
+            let labels = list();
+            if !labels.is_empty() {
+                parts.push(LivePart::new(2, vec![status::background_row(t, w, &labels)]));
+            }
+        }
         let info = self.status_info();
         if hide_status {
             if let Some(row) = status_hint {
