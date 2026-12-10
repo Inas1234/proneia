@@ -2,7 +2,8 @@
 
 use crate::anthropic::resolve_alias;
 
-/// `claude-opus-5-5` -> `Opus 5.5`; `opus` -> `Opus 5.5`; anything else is
+/// `claude-opus-5-5` -> `Opus 5.5`; `opus` -> `Opus 5.5`; anything else
+/// (including old-style ids such as `claude-3-5-sonnet-20241022`) is
 /// returned unchanged.
 pub fn display_name(id: &str) -> String {
     let id = resolve_alias(id).unwrap_or(id);
@@ -10,7 +11,9 @@ pub fn display_name(id: &str) -> String {
         return id.to_string();
     };
     let mut parts = rest.split('-');
-    let Some(family) = parts.next().filter(|f| !f.is_empty()) else {
+    // Old-style ids (`claude-3-5-sonnet-20241022`) lead with the version.
+    let word = |f: &str| !f.is_empty() && f.bytes().all(|b| b.is_ascii_alphabetic());
+    let Some(family) = parts.next().filter(|f| word(f)) else {
         return id.to_string();
     };
     let is_ver = |p: &str| !p.is_empty() && p.len() <= 2 && p.bytes().all(|b| b.is_ascii_digit());
@@ -62,6 +65,18 @@ mod tests {
     #[test]
     fn other_ids_unchanged() {
         assert_eq!(display_name("gpt-5.1"), "gpt-5.1");
+    }
+
+    #[test]
+    fn family_must_be_a_word() {
+        // Old-style ids put the version first: no alphabetic family.
+        assert_eq!(display_name("claude-3-5-sonnet-20241022"), "claude-3-5-sonnet-20241022");
+        assert_eq!(display_name("claude-3-opus-20240229"), "claude-3-opus-20240229");
+        assert_eq!(display_name("claude-opus"), "claude-opus");
+        assert_eq!(display_name("fable"), "Fable 5.2");
+        assert_eq!(display_name("claude-fable-5-1"), "Fable 5.1");
+        assert_eq!(display_name("claude-sonnet-4-5-20250929"), "Sonnet 4.5");
+        assert_eq!(display_name("claude-opus-4-20250514"), "Opus 4");
     }
 
     #[test]
