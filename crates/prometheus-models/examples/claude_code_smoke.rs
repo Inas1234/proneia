@@ -78,6 +78,7 @@ async fn main() -> anyhow::Result<()> {
                 call_id: None,
                 text: "chain c1: s1 passed. README.md: \"# Prometheus\"".into(),
                 is_error: false,
+                images: Vec::new(),
             },
         });
         log.push(Message::user(

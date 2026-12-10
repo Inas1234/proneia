@@ -109,6 +109,9 @@ pub struct StepView {
     pub write_lines: Option<usize>,
     /// Whether a `write` step's target exists, once the executor checked.
     pub write_exists: Option<bool>,
+    /// Where a step's image went (a `screenshot`), and how many images the
+    /// model gets.
+    pub saved_image: Option<(String, usize)>,
 }
 
 #[derive(Debug, Clone)]
@@ -456,8 +459,12 @@ impl ChainView {
 
         if !out_of_play {
             lines.extend(s.diff_rows(cols, theme));
-            if let Some(info) = s.write_info() {
-                lines.push(rail(theme, cols.prefix).push(info, theme.style(Role::Muted)));
+            if let Some(info) = s.write_info().or_else(|| s.image_info(g.arrow)) {
+                let room = cols.avail.saturating_sub(cols.prefix);
+                lines.push(
+                    rail(theme, cols.prefix)
+                        .push(truncate_str(&info, room, g.ellipsis), theme.style(Role::Muted)),
+                );
             }
         }
 
@@ -750,6 +757,7 @@ impl StepView {
                 _ => None,
             },
             write_exists: None,
+            saved_image: None,
         }
     }
 
@@ -763,6 +771,14 @@ impl StepView {
             Some(false) => format!("new file, {lines}"),
             None => format!("writes {lines}"),
         })
+    }
+
+    /// `saved .prometheus/screenshots/shot-1.png → model, 2 images` under a
+    /// step that produced images.
+    pub fn image_info(&self, arrow: &str) -> Option<String> {
+        let (path, n) = self.saved_image.as_ref()?;
+        let images = if *n == 1 { "1 image".to_string() } else { format!("{n} images") };
+        Some(format!("saved {path} {arrow} model, {images}"))
     }
 
     /// The diff under an edit step: context, removals, additions, capped.
@@ -875,6 +891,9 @@ impl StepView {
         }
         if let Some(o) = &r.output {
             self.output_lines = Some(o.total_lines);
+            if let Some(p) = o.images.iter().find_map(|i| i.path.clone()) {
+                self.saved_image = Some((p, o.images.len()));
+            }
         }
         self.state = match r.status {
             StepStatus::Passed => {
@@ -1471,6 +1490,43 @@ mod tests {
         let mut v = ChainView::new("c2", &one, t0);
         v.write_located("s1", true);
         assert!(shown(&v).iter().any(|r| r.contains("overwrites, 1 line")));
+    }
+
+    #[test]
+    fn screenshot_step_shows_where_the_image_went() {
+        let t0 = Instant::now();
+        let c: Chain = serde_json::from_value(serde_json::json!({"note":"n","steps":[
+            {"id":"s1","do":"screenshot","path":"index.html"}]}))
+        .unwrap();
+        let mut v = ChainView::new("c1", &c, t0);
+        let mut r = report("s1", StepStatus::Observed, 900);
+        r.verb = "screenshot".into();
+        r.output = Some(prometheus_protocol::StepOutput {
+            shown: "screenshot of file:///ws/index.html".into(),
+            total_lines: 9,
+            truncated: false,
+            log_path: None,
+            exit_code: Some(0),
+            images: vec![
+                prometheus_protocol::Image {
+                    media_type: "image/jpeg".into(),
+                    data: String::new(),
+                    width: 1280,
+                    height: 800,
+                    path: Some(".prometheus/screenshots/shot-1.png".into()),
+                };
+                2
+            ],
+        });
+        v.step_finished(&r, t0);
+        let out = texts(&v.render(&theme(), 100, t0, RailOpts::default()));
+        assert!(out.iter().any(|l| l.contains("screenshot") && l.contains("index.html")), "{out:#?}");
+        assert!(
+            out.iter().any(|l| l.contains("saved .prometheus/screenshots/shot-1.png") && l.contains("model, 2 images")),
+            "{out:#?}"
+        );
+        let narrow = texts(&v.render(&theme(), 40, t0, RailOpts::default()));
+        assert!(narrow.iter().all(|l| str_width(l) <= 40), "{narrow:#?}");
     }
 
     #[test]

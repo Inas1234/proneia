@@ -352,13 +352,14 @@ impl Executor {
                 self.config.output.tail_lines,
             )
         };
-        if !display.is_empty() || run.exit_code.is_some() {
+        if !display.is_empty() || run.exit_code.is_some() || !run.images.is_empty() {
             reports[i].output = Some(StepOutput {
                 shown: shown.text.clone(),
                 total_lines: shown.total_lines,
                 truncated: shown.truncated,
                 log_path: log_path.clone(),
                 exit_code: run.exit_code,
+                images: run.images.clone(),
             });
         }
 
@@ -1338,6 +1339,7 @@ impl Executor {
             Ok(Ok(out)) => StepRun {
                 output: out.output,
                 exit_code: out.exit_code,
+                images: out.images,
                 log: true,
                 ..StepRun::default()
             },
@@ -1435,6 +1437,8 @@ struct StepRun {
     /// Final checks (finish) and the first failing one.
     checks: Vec<String>,
     final_failure: Option<String>,
+    /// Images from a custom tool, for the model.
+    images: Vec<prometheus_protocol::Image>,
 }
 
 impl StepRun {

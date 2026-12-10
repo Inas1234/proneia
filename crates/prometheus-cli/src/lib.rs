@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use prometheus_browser::ScreenshotTool;
 use prometheus_checkpoint::GitCheckpoints;
 use prometheus_core::{AgentBuilder, GenerateTool, RunOutcome, Settings, UsageMeter, load_settings};
 use prometheus_exec::Executor;
@@ -249,6 +250,9 @@ struct Parts {
     /// when a plugin already provides a `generate` tool. Registered with the
     /// executor for the whole session; its model follows the selected model.
     generate: Option<Arc<GenerateTool>>,
+    /// The `screenshot` step; `None` when `[browser] screenshot = false` or
+    /// a plugin already provides a `screenshot` tool.
+    screenshot: Option<Arc<ScreenshotTool>>,
     /// Side model calls (generation), folded into the agent's stats.
     meter: Arc<UsageMeter>,
     /// The last task finished in this workspace before the session began,
@@ -283,9 +287,15 @@ fn build_parts(
             None => GenerateTool::idle(meter.clone()),
         })
     });
+    let shot_taken = extensions.iter().any(|e| e.tools().iter().any(|t| t.name == prometheus_browser::TOOL));
+    let screenshot = (settings.config.browser.screenshot && !shot_taken)
+        .then(|| Arc::new(ScreenshotTool::new(&settings.config.browser)));
     let mut exec_extensions = extensions.clone();
     if let Some(g) = &generate {
         exec_extensions.push(g.clone());
+    }
+    if let Some(s) = &screenshot {
+        exec_extensions.push(s.clone());
     }
     let executor = Arc::new(
         Executor::new(
@@ -297,7 +307,7 @@ fn build_parts(
         )?
         .with_mode(mode),
     );
-    Ok(Parts { executor, checkpoints, extensions, generate, meter, last_task: None })
+    Ok(Parts { executor, checkpoints, extensions, generate, screenshot, meter, last_task: None })
 }
 
 /// Whether `spec`'s adapter turns a request without a chain schema into a
@@ -333,6 +343,9 @@ fn agent_builder(settings: &Settings, model: Arc<dyn ModelAdapter>, parts: &Part
         .checkpoints(parts.checkpoints.clone())
         .parser(prometheus_models::parse::extract_chain_json)
         .usage_meter(parts.meter.clone());
+    if let Some(s) = &parts.screenshot {
+        builder = builder.extension(s.clone() as Arc<dyn Extension>);
+    }
     if let Some(g) = &parts.generate {
         let generator = generation_model(settings);
         if generator.is_some() {
@@ -1282,6 +1295,24 @@ mod tests {
             .generate
             .is_none()
         );
+    }
+
+    #[test]
+    fn screenshot_is_offered_unless_turned_off() {
+        let ws = tempfile::tempdir().unwrap();
+        let s = settings_for("anthropic:claude-sonnet-5-5");
+        let parts = build_parts(&s, ws.path(), Vec::new(), ModeCell::new(PermissionMode::AskMutating)).unwrap();
+        assert!(parts.screenshot.is_some());
+        let agent = make_agent(&s, &parts, ws.path(), None).unwrap();
+        assert!(agent.system_prompt().contains("| `screenshot` |"));
+        assert!(agent.system_prompt().contains("## From extension `screenshot`"));
+
+        let mut off = s.clone();
+        off.config.browser.screenshot = false;
+        let parts = build_parts(&off, ws.path(), Vec::new(), ModeCell::new(PermissionMode::AskMutating)).unwrap();
+        assert!(parts.screenshot.is_none());
+        let agent = make_agent(&off, &parts, ws.path(), None).unwrap();
+        assert!(!agent.system_prompt().contains("`screenshot`"));
     }
 
     #[tokio::test]

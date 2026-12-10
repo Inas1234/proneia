@@ -1,0 +1,21 @@
+[package]
+name = "prometheus-browser"
+description = "The `screenshot` step: renders a URL or local HTML file in a headless Chromium browser over CDP and returns the image."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+prometheus-protocol.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+futures.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+# Chrome DevTools Protocol over a local WebSocket; no TLS needed.
+tokio-tungstenite = { version = "0.26", default-features = false, features = ["connect"] }
+# file:// URLs from local paths (Windows drive letters included).
+url = "2"

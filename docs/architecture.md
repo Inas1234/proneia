@@ -84,6 +84,10 @@ prometheus-core       Agent: turn loop, context building (stable prefix + append
                       concurrent side calls on a second adapter, metered via UsageMeter;
                       opt-in with `[agent] generate = true`)
 prometheus-plugin     PluginHost: spawns plugins, JSON-RPC over stdio, wraps each as an Extension
+prometheus-browser    ScreenshotTool: the `screenshot` step, an in-process Extension. Starts a
+                      headless Chrome/Chromium/Edge/Brave per shot and drives it over CDP
+                      (WebSocket): waits for load + quiet network, captures, reports console
+                      errors and failed requests; images reach the model via ToolOutput.images
 prometheus-tui        inline renderer: chain rail, streaming text, approvals, input line,
                       slash commands, footer, themes; `demo` replay mode
 prometheus-cli        `prometheus` / `pm` binary: clap commands, wiring, run modes
@@ -117,6 +121,19 @@ finished chain fails validation, or the model call fails, the steps that ran
 early are rolled back. `ChainParsed` with the whole chain follows when the
 model is done.
 
+**Images.** A tool can return images (`ToolOutput.images`; today the
+`screenshot` step). The executor keeps them on the step's
+`StepOutput.images`, which is never serialized, so events stay small; the
+agent attaches them to the chain's `ChainResult` message (`images`, which is
+saved in the session log so a resumed session still has them). Adapters send
+them natively: Anthropic as image blocks inside the `tool_result`, OpenAI as
+`image_url` parts in a user message after the `tool` message, Gemini as
+`inlineData` parts in the function-response turn. Routes that cannot
+(`claude-code`, or `images = false` on a provider) send a one-line note with
+the saved path instead. Masking drops the images of old results and leaves
+that note; more than 8 images in the log trigger it even below the context
+threshold.
+
 ## Runtime files
 
 | Path | Purpose |
@@ -127,6 +144,7 @@ model is done.
 | `<ws>/.prometheus/config.toml` | project config (overrides global) |
 | `<ws>/.prometheus/notes.md` | one line per surprise; loaded into the stable prefix |
 | `<ws>/.prometheus/logs/<chain>-<step>.log` | full step output |
+| `<ws>/.prometheus/screenshots/shot-<ms>.png` | full-size PNG of each `screenshot` step |
 | `<ws>/.prometheus/sessions/<id>.jsonl` | event log, used for resume and replay |
 | `refs/prometheus/<task-id>/<chain>-<step>` | checkpoints (git) |
 

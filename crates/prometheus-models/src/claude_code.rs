@@ -38,7 +38,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use async_trait::async_trait;
 use prometheus_protocol::config::ProviderConfig;
 use prometheus_protocol::{
-    Message, MessageContent, ModelAdapter, ModelError, ModelOutput, ModelRequest, ModelResponse,
+    Image, Message, MessageContent, ModelAdapter, ModelError, ModelOutput, ModelRequest, ModelResponse,
     Role, StreamSink, Tier, Usage,
 };
 use serde_json::{Value, json};
@@ -453,6 +453,10 @@ fn render_content(c: &MessageContent) -> String {
     match c {
         MessageContent::Text { text } => text.clone(),
         MessageContent::ChainCall { input, .. } => serde_json::to_string(input).unwrap_or_default(),
+        MessageContent::ChainResult { text, images, .. } if !images.is_empty() => format!(
+            "{text}\n{}",
+            Image::text_note(images, "the Claude Code route takes text only")
+        ),
         MessageContent::ChainResult { text, .. } => text.clone(),
     }
 }
@@ -1295,6 +1299,7 @@ not json noise
                     call_id: None,
                     text: "chain 1: surprise at s2".into(),
                     is_error: true,
+                    images: Vec::new(),
                 },
             },
             Message::user("also add a test"),
@@ -1309,6 +1314,31 @@ not json noise
         );
         assert_eq!(render_fresh(&log[..1]).unwrap(), "fix the bug");
         assert!(render_fresh(&log[..2]).is_err());
+    }
+
+    #[test]
+    fn images_degrade_to_a_note_with_the_saved_path() {
+        let m = Message {
+            role: Role::User,
+            content: MessageContent::ChainResult {
+                call_id: None,
+                text: "chain c1: 1/1 steps as expected (screenshot s1)".into(),
+                is_error: false,
+                images: vec![Image {
+                    media_type: "image/jpeg".into(),
+                    data: "/9j/AAA=".into(),
+                    width: 1280,
+                    height: 800,
+                    path: Some(".prometheus/screenshots/shot-1.png".into()),
+                }],
+            },
+        };
+        let text = render_messages(&[m]);
+        assert_eq!(
+            text,
+            "chain c1: 1/1 steps as expected (screenshot s1)\n[1 image not shown (the Claude Code route takes text only); saved at .prometheus/screenshots/shot-1.png]"
+        );
+        assert!(!text.contains("/9j/"));
     }
 
     #[tokio::test]

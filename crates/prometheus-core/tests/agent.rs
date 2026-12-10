@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use prometheus_core::{Agent, AgentBuilder, ModelsStore, RetryPolicy, RunOutcome, read_events};
 use prometheus_protocol::{
     Action, AutoApprove, Cancel, Chain, ChainOutcome, ChainReport, ChainRunner, CheckpointBackend,
-    CheckpointId, Config, Event, EventSink, Extension, FeedItem, Message, MessageContent,
+    CheckpointId, Config, Event, EventSink, Extension, FeedItem, Image, Message, MessageContent,
     ModelAdapter, ModelError, ModelOutput, ModelRequest, ModelResponse, PredicateResult,
     RestoreSummary, Role, RunContext, SideEffect, Step, StepFeed, StepOutput, StepReport,
     StepStatus, StreamSink, StreamedRun, Tier, ToolSpec, Usage,
@@ -316,6 +316,7 @@ impl ChainRunner for MockRunner {
                             truncated: false,
                             log_path: None,
                             exit_code: None,
+                            images: Vec::new(),
                         });
                     }
                     steps.push(r);
@@ -352,6 +353,7 @@ impl ChainRunner for MockRunner {
                             truncated: false,
                             log_path: None,
                             exit_code: Some(1),
+                            images: Vec::new(),
                         });
                     }
                     steps.push(r);
@@ -492,6 +494,7 @@ fn result_text(m: &Message) -> (&Option<String>, &str, bool) {
             call_id,
             text,
             is_error,
+            ..
         } => (call_id, text.as_str(), *is_error),
         other => panic!("expected a chain result, got {other:?}"),
     }
@@ -1934,4 +1937,90 @@ async fn invalid_streamed_input_takes_the_repair_path() {
     assert_eq!(call_id.as_deref(), Some("t1"));
     assert!(txt.contains("could not be used as a chain") && is_error, "{txt}");
     assert_eq!(runner.inner.ids(), vec!["c2"]);
+}
+
+
+/// Images a step produced (a screenshot) go out with the chain result, and
+/// once more than a handful are in the log the old ones are dropped, leaving
+/// a note with the saved path, even far below the context threshold.
+#[tokio::test]
+async fn step_images_reach_the_model_and_old_ones_are_dropped() {
+    struct Shooting {
+        inner: Arc<MockRunner>,
+        shots: AtomicU32,
+    }
+    #[async_trait]
+    impl ChainRunner for Shooting {
+        async fn begin_task(&self, id: &str) -> anyhow::Result<()> {
+            self.inner.begin_task(id).await
+        }
+        async fn run(&self, chain: Chain, cx: RunContext<'_>) -> ChainReport {
+            let n = self.shots.fetch_add(1, Ordering::SeqCst);
+            let mut r = self.inner.run(chain, cx).await;
+            let img = Image {
+                media_type: "image/jpeg".into(),
+                data: format!("shot{n}"),
+                width: 1280,
+                height: 800,
+                path: Some(format!(".prometheus/screenshots/shot-{n}.png")),
+            };
+            r.steps[0].output = Some(StepOutput {
+                shown: "screenshot".into(),
+                total_lines: 1,
+                truncated: false,
+                log_path: None,
+                exit_code: Some(0),
+                images: vec![img; 3],
+            });
+            r
+        }
+        async fn end_task(&self) -> anyhow::Result<()> {
+            self.inner.end_task().await
+        }
+    }
+    let env = env();
+    let model = MockModel::new(
+        Tier::Tool,
+        vec![
+            tool("t1", reads()),
+            tool("t2", reads()),
+            tool("t3", reads()),
+            tool("t4", reads()),
+            tool("t5", finish_only()),
+        ],
+    );
+    let runner = Arc::new(Shooting {
+        inner: MockRunner::new(vec![Run::Clean, Run::Clean, Run::Clean, Run::Clean, Run::Clean]),
+        shots: AtomicU32::new(0),
+    });
+    let mut agent = Agent::builder(Config::default(), model.clone(), runner)
+        .workspace(env.ws.path())
+        .home(Some(env.home.path().to_path_buf()))
+        .build()
+        .unwrap();
+    let ev = Events::default();
+    run(&mut agent, "build the page", &ev).await.unwrap();
+
+    let images_in = |log: &[Message]| -> Vec<usize> {
+        log.iter()
+            .filter_map(|m| match &m.content {
+                MessageContent::ChainResult { images, .. } => Some(images.len()),
+                _ => None,
+            })
+            .collect()
+    };
+    let seen = model.seen.lock().unwrap();
+    // The second call sees the first chain's images.
+    assert_eq!(images_in(&seen[1].log), vec![3]);
+    let MessageContent::ChainResult { images, .. } = &seen[1].log[2].content else { panic!() };
+    assert_eq!(images[0].data, "shot0");
+    assert_eq!(images_in(&seen[3].log), vec![3, 3, 3], "9 live images, but all in the 3 results that are kept");
+    // Fifth call: 12 images were live, so all but the last 3 results lost theirs.
+    assert_eq!(images_in(&seen[4].log), vec![0, 3, 3, 3]);
+    let MessageContent::ChainResult { text, .. } = &seen[4].log[2].content else { panic!() };
+    assert!(
+        text.ends_with("[3 images not shown (older images are dropped to save context); saved at .prometheus/screenshots/shot-0.png]"),
+        "{text}"
+    );
+    assert!(ev.all().iter().any(|e| matches!(e, Event::ContextMasked { entries: 1, .. })));
 }
