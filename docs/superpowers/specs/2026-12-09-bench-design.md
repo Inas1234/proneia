@@ -1,4 +1,4 @@
-# `prometheus bench` — short design
+# `proneia bench` — short design
 
 Approved 2026-12-09.
 
@@ -13,7 +13,7 @@ This is the small local stand-in for the spec's SWE-bench evaluation
 
 ## Goals
 
-- One command, `prometheus bench`, compares run-ahead against baseline on a
+- One command, `proneia bench`, compares run-ahead against baseline on a
   fixed task set with the same model, tools and prompt.
 - Per task: passed?, model calls, input / cached / output tokens, cost (when
   known), wall time. Totals plus the run-ahead vs baseline delta in percent.
@@ -28,7 +28,7 @@ This is the small local stand-in for the spec's SWE-bench evaluation
 ## Anti-goals
 
 - Touching the user's workspace or learned chain caps. Every run gets a fresh
-  temp copy and a throwaway Prometheus home.
+  temp copy and a throwaway Proneia home.
 - Runaway usage: hard caps per run.
 
 ## Approaches considered
@@ -42,7 +42,7 @@ This is the small local stand-in for the spec's SWE-bench evaluation
 
 ## Design
 
-- **Subcommand** `prometheus bench` in `prometheus-cli` (new module `bench.rs`).
+- **Subcommand** `proneia bench` in `proneia-cli` (new module `bench.rs`).
   Flags: `--model` (inherited global), `--tasks a,b` (subset),
   `--only run-ahead|baseline`, `--timeout <secs>` (default 300),
   `--max-calls <n>` (default 20).
@@ -56,7 +56,7 @@ This is the small local stand-in for the spec's SWE-bench evaluation
   `python check.py` (falls back to `python3`, `py`) in the temp dir for pass/fail;
   read `agent.stats()`.
 - **Output**: a plain table to stdout, totals and deltas, and
-  `<workspace>/.prometheus/bench/<timestamp>.json`.
+  `<workspace>/.proneia/bench/<timestamp>.json`.
 - **Budget**: default 5 tasks × 2 arms = 10 runs, each capped at 20 calls and
   5 minutes. Use `--model claude-code:sonnet` / `haiku` to spend less.
 

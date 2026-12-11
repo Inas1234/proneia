@@ -1,5 +1,5 @@
 /**
- * TypeScript mirrors of the JSON shapes in the `prometheus-protocol` Rust
+ * TypeScript mirrors of the JSON shapes in the `proneia-protocol` Rust
  * crate (serde's wire format), plus the plugin protocol's method params and
  * results. Field names stay snake_case because that is what goes over the wire.
  */

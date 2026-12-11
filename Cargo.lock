@@ -1128,14 +1128,14 @@ dependencies = [
 ]
 
 [[package]]
-name = "prometheus-browser"
+name = "proneia-browser"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.22.1",
  "futures",
- "prometheus-protocol",
+ "proneia-protocol",
  "serde_json",
  "tempfile",
  "tokio",
@@ -1145,35 +1145,35 @@ dependencies = [
 ]
 
 [[package]]
-name = "prometheus-checkpoint"
+name = "proneia-checkpoint"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "prometheus-protocol",
+ "proneia-protocol",
  "tempfile",
  "tokio",
  "uuid",
 ]
 
 [[package]]
-name = "prometheus-cli"
+name = "proneia-cli"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
  "base64 0.22.1",
  "clap",
- "prometheus-browser",
- "prometheus-checkpoint",
- "prometheus-core",
- "prometheus-exec",
- "prometheus-expect",
- "prometheus-models",
- "prometheus-plugin",
- "prometheus-protocol",
- "prometheus-tui",
- "prometheus-web",
+ "proneia-browser",
+ "proneia-checkpoint",
+ "proneia-core",
+ "proneia-exec",
+ "proneia-expect",
+ "proneia-models",
+ "proneia-plugin",
+ "proneia-protocol",
+ "proneia-tui",
+ "proneia-web",
  "serde",
  "serde_json",
  "tempfile",
@@ -1183,13 +1183,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "prometheus-core"
+name = "proneia-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
  "dirs",
- "prometheus-protocol",
+ "proneia-protocol",
  "serde",
  "serde_json",
  "tempfile",
@@ -1200,7 +1200,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "prometheus-exec"
+name = "proneia-exec"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -1208,8 +1208,8 @@ dependencies = [
  "futures",
  "globset",
  "os_pipe",
- "prometheus-checkpoint",
- "prometheus-protocol",
+ "proneia-checkpoint",
+ "proneia-protocol",
  "regex",
  "serde",
  "serde_json",
@@ -1220,12 +1220,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "prometheus-expect"
+name = "proneia-expect"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "prometheus-protocol",
+ "proneia-protocol",
  "quick-xml",
  "regex",
  "serde",
@@ -1235,7 +1235,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "prometheus-models"
+name = "proneia-models"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -1243,7 +1243,7 @@ dependencies = [
  "base64 0.22.1",
  "dirs",
  "futures",
- "prometheus-protocol",
+ "proneia-protocol",
  "reqwest",
  "serde",
  "serde_json",
@@ -1255,12 +1255,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "prometheus-plugin"
+name = "proneia-plugin"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "prometheus-protocol",
+ "proneia-protocol",
  "serde",
  "serde_json",
  "tempfile",
@@ -1270,7 +1270,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "prometheus-protocol"
+name = "proneia-protocol"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -1282,13 +1282,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "prometheus-tui"
+name = "proneia-tui"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
  "crossterm",
- "prometheus-protocol",
+ "proneia-protocol",
  "serde",
  "serde_json",
  "tokio",
@@ -1297,13 +1297,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "prometheus-web"
+name = "proneia-web"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
  "encoding_rs",
- "prometheus-protocol",
+ "proneia-protocol",
  "reqwest",
  "scraper",
  "serde",

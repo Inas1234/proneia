@@ -1,0 +1,84 @@
+# Starlight: the default Proneia theme.
+#
+# A night-sky palette drawn from royal space blue, midnight indigo, antique
+# gold and soft sky. Unconfirmed things sit in blue-grays; work in progress
+# glows soft sky; a confirmed prediction shines antique gold; a failed one
+# flares coral. Checkpoints and rollbacks are lavender, set apart from the
+# sky because they are time moving backwards.
+#
+# Best on a dark terminal. For the full look, set the terminal background
+# to midnight indigo (#021024); every text role passes WCAG AA there too.
+#
+# Each role takes `fg` (#rrggbb, truecolor) and optional explicit fallbacks:
+# `ansi256` (0-255) and `ansi` (16-color name). Missing fallbacks are derived.
+name = "starlight"
+base = "starlight"
+description = "Night-sky palette with soft sky and antique gold accents (default)"
+
+# The running step's star: its color twinkles through these frames.
+coal = ["#2E4A73", "#3D5F8F", "#5479AA", "#6F96C8", "#8EB8E5", "#B4D2F2", "#8EB8E5", "#6F96C8", "#5479AA", "#3D5F8F"]
+
+[roles.text]
+fg = "#E4E9F2"
+ansi = "default"
+
+[roles.muted]
+fg = "#A3AFC6"
+ansi = "bright-black"
+
+[roles.faint]
+fg = "#44527F"
+ansi = "bright-black"
+
+[roles.dim]
+fg = "#8A96B0"
+ansi = "bright-black"
+
+[roles.accent]
+fg = "#8EB8E5"
+ansi = "cyan"
+
+[roles.pass]
+fg = "#C6A25F"
+ansi = "yellow"
+
+[roles.pass_flash]
+fg = "#F4E6C3"
+ansi = "bright-white"
+bold = true
+
+[roles.surprise]
+fg = "#F46D57"
+ansi = "bright-red"
+bold = true
+
+[roles.surprise_flash]
+fg = "#F46D57"
+ansi = "bright-red"
+bold = true
+reverse = true
+
+[roles.rewind]
+fg = "#B3A4E6"
+ansi = "magenta"
+
+[roles.warn]
+fg = "#E8B04F"
+ansi = "bright-yellow"
+
+[roles.code]
+fg = "#C3CCE6"
+ansi = "white"
+
+[roles.heading]
+fg = "#8EB8E5"
+ansi = "cyan"
+bold = true
+
+[roles.diff_add]
+fg = "#93C5A4"
+ansi = "green"
+
+[roles.diff_del]
+fg = "#E09A9A"
+ansi = "red"

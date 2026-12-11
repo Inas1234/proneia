@@ -1,6 +1,6 @@
-# @prometheus-agent/sdk
+# @proneia-agent/sdk
 
-Write [Prometheus](https://github.com/prometheus-agent/prometheus) plugins in
+Write [Proneia](https://github.com/proneia-agent/proneia) plugins in
 TypeScript. A plugin can add step types the model can chain, expectation
 predicates, `before_chain` hooks that inspect, rewrite or block a chain,
 slash commands, system-prompt text, and event observers.
@@ -12,13 +12,13 @@ slash commands, system-prompt text, and event observers.
   `ChainReport`, and more.
 
 ```sh
-npm install @prometheus-agent/sdk
+npm install @proneia-agent/sdk
 ```
 
 ## Example
 
 ```ts
-import { block, definePlugin } from "@prometheus-agent/sdk";
+import { block, definePlugin } from "@proneia-agent/sdk";
 
 definePlugin({
   name: "shout",
@@ -46,7 +46,7 @@ definePlugin({
 });
 ```
 
-Register the plugin in `.prometheus/config.toml`:
+Register the plugin in `.proneia/config.toml`:
 
 ```toml
 [[plugins]]

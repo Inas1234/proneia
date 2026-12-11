@@ -1,6 +1,6 @@
-# Writing Prometheus plugins
+# Writing Proneia plugins
 
-A plugin extends Prometheus without forking it. It can:
+A plugin extends Proneia without forking it. It can:
 
 - add **step types** (tools) that the model can use in a chain: `{"do": "lint", ...}`
 - add **expectation predicates**: `"expect": {"json_valid": true}`
@@ -11,7 +11,7 @@ A plugin extends Prometheus without forking it. It can:
 
 Plugins run **out of process**. A plugin is any executable that speaks
 newline-delimited JSON-RPC 2.0 on stdin/stdout, so you can write one in any
-language. TypeScript has a first-class SDK (`@prometheus-agent/sdk`). Python
+language. TypeScript has a first-class SDK (`@proneia-agent/sdk`). Python
 needs no SDK: the protocol fits in about 60 lines. Rust code can also plug in
 **in process** by implementing the `Extension` trait.
 
@@ -37,7 +37,7 @@ step type).
 ```sh
 mkdir my-plugin && cd my-plugin
 npm init -y && npm pkg set type=module
-npm install @prometheus-agent/sdk      # zero runtime dependencies
+npm install @proneia-agent/sdk      # zero runtime dependencies
 npm install -D typescript @types/node
 ```
 
@@ -46,7 +46,7 @@ npm install -D typescript @types/node
 ```ts
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { block, definePlugin } from "@prometheus-agent/sdk";
+import { block, definePlugin } from "@proneia-agent/sdk";
 
 definePlugin({
   name: "hello",
@@ -142,8 +142,8 @@ build step, `command = "bun"` with `args = ["src/index.ts"]` works too.
 
 ## 2. Configuring plugins
 
-Add plugins to `~/.prometheus/config.toml` (global) or
-`<workspace>/.prometheus/config.toml` (project):
+Add plugins to `~/.proneia/config.toml` (global) or
+`<workspace>/.proneia/config.toml` (project):
 
 ```toml
 [[plugins]]
@@ -167,14 +167,14 @@ enabled = false
 - The plugin's cwd is the workspace root. A `command` that contains a path
   separator is resolved relative to the workspace. On Windows, bare names
   also resolve `.cmd` and `.bat` shims (`npx`, `tsx`, ...).
-- The host passes `env` plus `PROMETHEUS_PLUGIN` (the plugin's name),
-  `PROMETHEUS_WORKSPACE` and `PROMETHEUS_PROTOCOL`.
+- The host passes `env` plus `PRONEIA_PLUGIN` (the plugin's name),
+  `PRONEIA_WORKSPACE` and `PRONEIA_PROTOCOL`.
 - Settings: `initialize` carries a `config` object for the plugin. Hosts
-  embedding `prometheus-plugin` fill it from `HostOptions::settings`. With
+  embedding `proneia-plugin` fill it from `HostOptions::settings`. With
   the stock config file, use `env` for settings (as `ts-guard` does with
   `TS_GUARD_PROTECTED`).
 - Logs: the plugin's stderr, its `log` messages and host diagnostics go to
-  `<workspace>/.prometheus/logs/plugins/<name>.log`. Look there first when a
+  `<workspace>/.proneia/logs/plugins/<name>.log`. Look there first when a
   plugin misbehaves.
 
 ---
@@ -240,7 +240,7 @@ stdout (plugin to host). Each message is one line of UTF-8 JSON ending in
 `\n`. Requests carry a numeric `id`. Notifications carry none. The current
 protocol version is **1**.
 
-All types use the serde JSON shapes of the `prometheus-protocol` crate. The
+All types use the serde JSON shapes of the `proneia-protocol` crate. The
 SDK's `src/types.ts` mirrors them field for field.
 
 ### Host to plugin
@@ -315,7 +315,7 @@ host answers any other request with `-32601`.
 ### Example session
 
 ```text
-→ {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":1,"workspace":"/src/app","config":{},"host":{"name":"prometheus","version":"0.1.0"}}}
+→ {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":1,"workspace":"/src/app","config":{},"host":{"name":"proneia","version":"0.1.0"}}}
 ← {"jsonrpc":"2.0","method":"log","params":{"level":"info","message":"ready"}}
 ← {"jsonrpc":"2.0","id":1,"result":{"name":"py-lint","protocol":1,"tools":[{"name":"lint","description":"…","side_effect":"readonly","observe":true}]}}
 → {"jsonrpc":"2.0","id":2,"method":"run_tool","params":{"tool":"lint","args":{"paths":["src"]},"workspace":"/src/app"}}
@@ -329,7 +329,7 @@ host answers any other request with `-32601`.
 
 ## 5. How the host treats plugins
 
-`prometheus-plugin`'s `PluginHost` starts every enabled plugin at the same
+`proneia-plugin`'s `PluginHost` starts every enabled plugin at the same
 time. It sends `initialize`, waits up to 10 s by default, and wraps each
 plugin that answers as an `Arc<dyn Extension>`. The agent then treats
 plugins and in-process extensions the same way.
@@ -346,7 +346,7 @@ keeps running. A tool step on a disabled plugin errors and counts as a
 surprise. A predicate on a disabled plugin fails. A disabled plugin's
 `before_chain` lets the chain through, unless the plugin declared
 `fail_closed`, in which case the chain is blocked with a reason the model
-sees. Disabled plugins stay disabled until Prometheus restarts.
+sees. Disabled plugins stay disabled until Proneia restarts.
 
 **Startup failures.** A plugin that cannot be spawned, fails its handshake
 or speaks another protocol version is left out with a warning. The other
@@ -368,16 +368,16 @@ event notifications (with one warning) instead of blocking the agent.
 expected to run `before_chain` hooks in that order, each on the chain as
 rewritten by the hooks before it, and to stop at the first block.
 
-Embedding the host (for `prometheus-cli` and other front ends):
+Embedding the host (for `proneia-cli` and other front ends):
 
 ```rust
-use prometheus_plugin::{HostOptions, PluginHost};
+use proneia_plugin::{HostOptions, PluginHost};
 
 let host = PluginHost::start(&config.plugins, &workspace, HostOptions::default()).await;
 host.forward_notices(event_sink.clone());          // plugin notices → Event::Notice
 let mut extensions = my_rust_extensions;           // Vec<Arc<dyn Extension>>
 extensions.extend(host.extensions());
-for clash in prometheus_plugin::find_name_clashes(&extensions) {
+for clash in proneia_plugin::find_name_clashes(&extensions) {
     eprintln!("warning: {clash}");                 // clashes across Rust + plugins
 }
 // ... run the agent ...
@@ -389,13 +389,13 @@ host.shutdown().await;
 ## 6. In-process Rust extensions
 
 To ship an extension inside the binary, or when you need zero IPC overhead,
-implement `prometheus_protocol::Extension` directly. Every method has a
+implement `proneia_protocol::Extension` directly. Every method has a
 default, so implement only what you need:
 
 ```rust
 use std::path::Path;
 use async_trait::async_trait;
-use prometheus_protocol::{
+use proneia_protocol::{
     Chain, Extension, HookDecision, Observation, PredicateResult, PredicateSpec, SideEffect, ToolOutput, ToolSpec,
 };
 use serde_json::{Map, Value};
@@ -478,7 +478,7 @@ in it affects the agent, which is what plugins are isolated from.
   repo.
 - **Observability.** Subscribe to `chain_finished`, `surprise` and
   `task_finished` to stream run-ahead metrics (clean rate, turns saved, cost)
-  to Prometheus/Grafana, Datadog or a Slack channel, or to write your own
+  to Proneia/Grafana, Datadog or a Slack channel, or to write your own
   session replay.
 - **Context providers.** A `systemPrompt` that injects team conventions, an
   ADR index or today's on-call notes, and a `docs_search` read-only tool

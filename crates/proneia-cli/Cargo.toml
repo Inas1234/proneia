@@ -1,0 +1,30 @@
+[package]
+name = "proneia-cli"
+description = "Proneia: a run-ahead coding agent. The model states what it expects; the harness checks it without another model call."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+proneia-protocol.workspace = true
+proneia-expect.workspace = true
+proneia-checkpoint.workspace = true
+proneia-exec.workspace = true
+proneia-models.workspace = true
+proneia-core.workspace = true
+proneia-plugin.workspace = true
+proneia-tui.workspace = true
+proneia-web.workspace = true
+proneia-browser.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+serde_json.workspace = true
+serde.workspace = true
+tempfile.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+base64.workspace = true

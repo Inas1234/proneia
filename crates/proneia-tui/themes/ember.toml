@@ -1,0 +1,94 @@
+# Ember: the warm alternative to the default starlight theme.
+#
+# Warm, dark-terminal palette. Unconfirmed things sit in warm grays; work in
+# progress burns ember; a confirmed prediction glows gold; a failed one
+# flares red; checkpoints and rollbacks are the one cool color, because they
+# are time moving backwards.
+#
+# Each role takes `fg` (#rrggbb, truecolor) and optional explicit fallbacks:
+# `ansi256` (0-255) and `ansi` (16-color name). Missing fallbacks are derived.
+name = "ember"
+base = "ember"
+description = "Warm dark palette with ember and gold accents"
+
+# The running step's coal: its color breathes through these frames.
+coal = ["#8C4420", "#A84A22", "#D9602A", "#F2893B", "#FFB066", "#FFC88A", "#FFB066", "#F2893B", "#D9602A", "#A84A22"]
+
+[roles.text]
+fg = "#ECE1D1"
+ansi = "default"
+
+[roles.muted]
+fg = "#A3968A"
+ansi256 = 246
+ansi = "bright-black"
+
+[roles.faint]
+fg = "#5E534A"
+ansi256 = 239
+ansi = "bright-black"
+
+[roles.dim]
+fg = "#857869"
+ansi256 = 243
+ansi = "bright-black"
+
+[roles.accent]
+fg = "#F2893B"
+ansi256 = 209
+ansi = "yellow"
+
+[roles.pass]
+fg = "#F5C451"
+ansi256 = 221
+ansi = "bright-yellow"
+
+[roles.pass_flash]
+fg = "#FFF0C2"
+ansi256 = 230
+ansi = "bright-white"
+bold = true
+
+[roles.surprise]
+fg = "#FF5A3C"
+ansi256 = 203
+ansi = "bright-red"
+bold = true
+
+[roles.surprise_flash]
+fg = "#FF5A3C"
+ansi256 = 203
+ansi = "bright-red"
+bold = true
+reverse = true
+
+[roles.rewind]
+fg = "#8FB0C7"
+ansi256 = 110
+ansi = "cyan"
+
+[roles.warn]
+fg = "#F0A848"
+ansi256 = 215
+ansi = "yellow"
+
+[roles.code]
+fg = "#DDBF94"
+ansi256 = 180
+ansi = "white"
+
+[roles.heading]
+fg = "#F2893B"
+ansi256 = 209
+ansi = "yellow"
+bold = true
+
+[roles.diff_add]
+fg = "#A9C77D"
+ansi256 = 150
+ansi = "green"
+
+[roles.diff_del]
+fg = "#E08E7B"
+ansi256 = 174
+ansi = "red"

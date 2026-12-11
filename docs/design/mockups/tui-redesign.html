@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Prometheus TUI refresh: mockup</title><style>
+<title>Proneia TUI refresh: mockup</title><style>
 :root{--page:#2A2624;--ink:#ECE1D1;--soft:#B9AD9F;--line:#453E3A;--screen:#0C0C0C;
 --t:#ECE1D1;--m:#A3968A;--f:#5E534A;--d:#857869;--a:#F2893B;--p:#F5C451;--s:#FF5A3C;--r:#8FB0C7;--w:#F0A848;--c:#DDBF94;--da:#A9C77D;--dd:#E08E7B}
 *{box-sizing:border-box}
@@ -44,12 +44,12 @@ td code,p code{font:13px "Cascadia Mono",Consolas,monospace}
 .stack{display:grid;gap:10px}.stack h3,.pair h3{font:600 14px/1.4 "Segoe UI",system-ui,sans-serif;color:var(--soft);margin:10px 0 0}.stack h3:first-child{margin-top:0}
 .pair{display:flex;gap:20px;flex-wrap:wrap}.pair>div{display:grid;gap:10px;align-content:start}
 </style></head><body><main>
-<h1>Prometheus terminal UI refresh</h1>
+<h1>Proneia terminal UI refresh</h1>
 <p class="lede">Static mockups of the proposed look, drawn on a real character grid. The layout is still inline: scrollback above, and only the bottom region redraws. Each frame notes what changed from today and why.</p>
 <div class="bar"><span>Check the fallbacks:</span><button id="mono" aria-pressed="false">mono theme</button><button id="ascii" aria-pressed="false">ASCII glyphs</button></div>
 <section aria-labelledby="f0">
 <div class="term" role="img" aria-label="Terminal mockup: Today, for reference" style="width:calc(99ch + 4ch + 2px)">
-<div class="ln">  <span class="a"><i>▲</i></span> <span class="a b">prometheus</span><span class="m">  0.1.0</span></div>
+<div class="ln">  <span class="a"><i>▲</i></span> <span class="a b">proneia</span><span class="m">  0.1.0</span></div>
 <div class="ln">    claude-code:opus   ~/code/tokenly   <span class="m">chain cap</span> 6</div>
 <div class="ln">    <span class="m">Enter sends, Alt-Enter adds a line, Esc cancels a run, Ctrl-C twice quits, /help lists</span></div>
 <div class="ln">    <span class="m">commands.</span></div>
@@ -62,7 +62,7 @@ td code,p code{font:13px "Cascadia Mono",Consolas,monospace}
 </section>
 <section aria-labelledby="f1">
 <div class="term" role="img" aria-label="Terminal mockup: 1. First launch" style="width:calc(99ch + 4ch + 2px)">
-<div class="ln"><span class="f"><u>╭</u>─</span> <span class="a"><i>▲</i></span> <span class="a b">prometheus</span> <span class="m">0.1.0</span> <span class="f">────────────────────────────────────────────────────────────────────────────<u>╮</u></span></div>
+<div class="ln"><span class="f"><u>╭</u>─</span> <span class="a"><i>▲</i></span> <span class="a b">proneia</span> <span class="m">0.1.0</span> <span class="f">────────────────────────────────────────────────────────────────────────────<u>╮</u></span></div>
 <div class="ln"><span class="f"><u>│</u></span>                                                                                                 <span class="f"><u>│</u></span></div>
 <div class="ln"><span class="f"><u>│</u></span>  Runs ahead of the model. It plans a chain of       <span class="b">Reading the rail</span>                            <span class="f"><u>│</u></span></div>
 <div class="ln"><span class="f"><u>│</u></span>  steps, predicts each result, and calls the model   <span class="m"><i>○</i></span> <span class="m">pending</span>    <span class="m">the prediction, in gray</span>        <span class="f"><u>│</u></span></div>
@@ -82,7 +82,7 @@ td code,p code{font:13px "Cascadia Mono",Consolas,monospace}
 <div class="ln">  Opus 5.5 <span class="m">claude-code</span>   ~/code/tokenly <span class="m">(</span><span class="r">fix/expired-refresh</span><span class="m">)</span>                 <span class="m">mode</span> <span class="b">auto</span> <span class="m">(shift+tab)</span></div>
 <div class="ln">  <span class="m">enter</span> send   <span class="m">alt+enter</span> new line   <span class="m">/</span> commands   <span class="m">@</span> files                                <span class="m">?</span> shortcuts</div>
 </div>
-<div class="note"><h2 id="f1">1. First launch</h2><p><b>Welcome card.</b> The three loose header lines become one framed card. The left half says what Prometheus does and where it is running. The right half is a legend for the rail, drawn in the real glyphs and colors, so the first thing a new user learns is how to read a chain.</p><p><b>Framed input.</b> A rounded box with a placeholder replaces the rule and bare prompt. The box paints no background, so it still sits on whatever the terminal uses.</p><p><b>Two status rows.</b> The first says where you are: model, folder, branch, and the permission mode with its shift+tab hint. The second holds the session numbers once there are any; before the first task it lists the keys.</p><p class="size">100 columns, 19 rows</p></div>
+<div class="note"><h2 id="f1">1. First launch</h2><p><b>Welcome card.</b> The three loose header lines become one framed card. The left half says what Proneia does and where it is running. The right half is a legend for the rail, drawn in the real glyphs and colors, so the first thing a new user learns is how to read a chain.</p><p><b>Framed input.</b> A rounded box with a placeholder replaces the rule and bare prompt. The box paints no background, so it still sits on whatever the terminal uses.</p><p><b>Two status rows.</b> The first says where you are: model, folder, branch, and the permission mode with its shift+tab hint. The second holds the session numbers once there are any; before the first task it lists the keys.</p><p class="size">100 columns, 19 rows</p></div>
 </section>
 <section aria-labelledby="f2">
 <div class="term" role="img" aria-label="Terminal mockup: 2. Mid-task" style="width:calc(99ch + 4ch + 2px)">
@@ -121,7 +121,7 @@ td code,p code{font:13px "Cascadia Mono",Consolas,monospace}
 <div class="ln">  Opus 5.5 <span class="m">claude-code</span>   ~/code/tokenly <span class="m">(</span><span class="r">fix/expired-refresh</span><span class="m">)</span>                  <span class="m">mode</span> <span class="b">ask</span> <span class="m">(shift+tab)</span></div>
 <div class="ln">  <span class="m">calls</span> 2   <span class="a"><i>▰</i><i>▰</i></span><span class="p"><i>▱</i><i>▱</i><i>▱</i></span> <span class="m">saved</span> <span class="p">3 (60%)</span>   <span class="m">clean</span> 100%   <span class="m">cap</span> 6   <span class="m">ctx</span> 14%   24.9k <span class="m">tokens</span>           <span class="m">?</span> shortcuts</div>
 </div>
-<div class="note"><h2 id="f2">2. Mid-task</h2><p><b>Three voices.</b> You and Prometheus both speak from column 0: your message is bold after the prompt glyph, its prose is regular weight after the ember flame mark. The rail is indented under them, and its finished steps drop a notch (gray targets, dimmer ids) so prose is the brightest text on screen. Gold predictions and the running step keep their weight.</p><p><b>The rail has a spine.</b> A faint line runs down column 2 from the chain header to its summary. It costs no width, ties a chain into one object, and stays open at the bottom while the chain is running.</p><p><b>Edits show their diff</b> under the step, at the same column where live output and expected/got already hang. Removed lines are clay, added lines sage, and each keeps its sign.</p><p><b>Activity line.</b> One line above the input says what is running, for how long, and how to stop it. This was a note buried in the rule.</p><p><b>Ledger.</b> The savings bar now uses one cell per model call: two spent, three saved.</p><p class="size">100 columns, 34 rows</p></div>
+<div class="note"><h2 id="f2">2. Mid-task</h2><p><b>Three voices.</b> You and Proneia both speak from column 0: your message is bold after the prompt glyph, its prose is regular weight after the ember flame mark. The rail is indented under them, and its finished steps drop a notch (gray targets, dimmer ids) so prose is the brightest text on screen. Gold predictions and the running step keep their weight.</p><p><b>The rail has a spine.</b> A faint line runs down column 2 from the chain header to its summary. It costs no width, ties a chain into one object, and stays open at the bottom while the chain is running.</p><p><b>Edits show their diff</b> under the step, at the same column where live output and expected/got already hang. Removed lines are clay, added lines sage, and each keeps its sign.</p><p><b>Activity line.</b> One line above the input says what is running, for how long, and how to stop it. This was a note buried in the rule.</p><p><b>Ledger.</b> The savings bar now uses one cell per model call: two spent, three saved.</p><p class="size">100 columns, 34 rows</p></div>
 </section>
 <section aria-labelledby="f3">
 <div class="term" role="img" aria-label="Terminal mockup: 3. Approval" style="width:calc(99ch + 4ch + 2px)">
@@ -222,7 +222,7 @@ td code,p code{font:13px "Cascadia Mono",Consolas,monospace}
 <div class="ln"><span class="f"><u>│</u></span> <span class="a b"><i>›</i></span> /<span class="cur"> </span>                                                                                            <span class="f"><u>│</u></span></div>
 <div class="ln"><span class="f"><u>╰</u>─────────────────────────────────────────────────────────────────────────────────────────────────<u>╯</u></span></div>
 <div class="ln">  <span class="a"><i>›</i></span> <span class="a b">/model</span> <span class="m">[provider:model]</span>        <span class="b">Show or switch the model</span></div>
-<div class="ln">    /mode <span class="m">[plan|ask|auto|bypass]</span>   <span class="m">Choose when Prometheus asks before acting</span></div>
+<div class="ln">    /mode <span class="m">[plan|ask|auto|bypass]</span>   <span class="m">Choose when Proneia asks before acting</span></div>
 <div class="ln">    /cap <span class="m">&lt;n&gt;</span>                       <span class="m">Set the most steps a chain may have</span></div>
 <div class="ln">    /notes <span class="m"></span>                        <span class="m">Show the notes learned from surprises</span></div>
 <div class="ln">    /undo <span class="m"></span>                         <span class="m">Roll the workspace back to the last checkpoint</span></div>
@@ -230,7 +230,7 @@ td code,p code{font:13px "Cascadia Mono",Consolas,monospace}
 <div class="ln">    /login <span class="m">[provider]</span>              <span class="m">Choose a provider and sign in</span></div>
 <div class="ln">    /think <span class="m">[level]</span>                 <span class="m">Set thinking effort and display</span></div>
 <div class="ln">    /help <span class="m"></span>                         <span class="m">List commands and keys</span></div>
-<div class="ln">    /quit <span class="m"></span>                         <span class="m">Leave Prometheus</span></div>
+<div class="ln">    /quit <span class="m"></span>                         <span class="m">Leave Proneia</span></div>
 <div class="ln">  <span class="m"><i>↑</i> <i>↓</i></span> choose   <span class="m">tab</span> complete   <span class="m">enter</span> run                                                   <span class="m">esc</span> close</div>
 </div><h3>/model, then enter</h3><div class="term" role="img" aria-label="Terminal mockup: /model, then enter" style="width:calc(99ch + 4ch + 2px)">
 <div class="ln"><span class="f"><u>╭</u>─────────────────────────────────────────────────────────────────────────────────────────────────<u>╮</u></span></div>
@@ -293,7 +293,7 @@ td code,p code{font:13px "Cascadia Mono",Consolas,monospace}
 <div class="ln">  <span class="b">auto</span>  Runs what it can undo. Asks only before steps that cannot be rolled back.    <span class="m">shift+tab</span> next</div>
 </div><h3>shift+tab from auto: confirm once per session</h3><div class="term" role="img" aria-label="Terminal mockup: shift+tab from auto: confirm once per session" style="width:calc(99ch + 4ch + 2px)">
 <div class="ln"><span class="x"><u>╭</u>─</span> <span class="s">! Switch to bypass?</span> <span class="x">───────────────────────────────────────────────────────────────────────────<u>╮</u></span></div>
-<div class="ln"><span class="x"><u>│</u></span> Prometheus will run every chain without asking, including steps that cannot be undone:          <span class="x"><u>│</u></span></div>
+<div class="ln"><span class="x"><u>│</u></span> Proneia will run every chain without asking, including steps that cannot be undone:          <span class="x"><u>│</u></span></div>
 <div class="ln"><span class="x"><u>│</u></span> <span class="c">git push</span>, deploys, <span class="c">kubectl</span>, anything matched by <span class="c">safety.irreversible</span>. File edits are still       <span class="x"><u>│</u></span></div>
 <div class="ln"><span class="x"><u>│</u></span> checkpointed. Meant for a sandbox or a throwaway branch.                                        <span class="x"><u>│</u></span></div>
 <div class="ln"><span class="x"><u>│</u></span>                                                                                                 <span class="x"><u>│</u></span></div>

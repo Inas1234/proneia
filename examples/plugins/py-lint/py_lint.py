@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""py-lint: an example Prometheus plugin in one file of plain Python (3.7+).
+"""py-lint: an example Proneia plugin in one file of plain Python (3.7+).
 
 It adds a read-only `lint` step type whose output goes back to the model,
 and a `/lint` slash command. No SDK and no dependencies: the whole plugin
@@ -9,7 +9,7 @@ Use it in a chain:
 
     {"id": "s3", "do": "lint", "paths": ["src"], "expect": {"exit": 0}}
 
-Configure it in `.prometheus/config.toml`:
+Configure it in `.proneia/config.toml`:
 
     [[plugins]]
     name = "py-lint"
@@ -23,7 +23,7 @@ import os
 import sys
 
 PROTOCOL = 1
-SKIP_DIRS = {".git", ".hg", ".svn", "node_modules", "target", "dist", "build", ".prometheus",
+SKIP_DIRS = {".git", ".hg", ".svn", "node_modules", "target", "dist", "build", ".proneia",
              "__pycache__", ".venv", "venv", ".mypy_cache", ".pytest_cache", ".tox"}
 TEXT_EXTS = {".py", ".pyi", ".rs", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".json", ".toml",
              ".yaml", ".yml", ".md", ".txt", ".go", ".java", ".c", ".h", ".cpp", ".hpp", ".cs",

@@ -1,34 +1,34 @@
-# Prometheus — architecture and build plan
+# Proneia — architecture and build plan
 
-Prometheus is a CLI coding agent built on the run-ahead loop described in
+Proneia is a CLI coding agent built on the run-ahead loop described in
 [`spec.md`](spec.md). In each turn the model emits a **chain** of steps, and
 each step carries a machine-checkable **expectation**. The harness runs the
 chain in plain code and calls the model again only when an expectation fails,
 which the spec calls a **surprise**. Every mutating step runs against a
 checkpoint and can be rolled back.
 
-*Prometheus* is Greek for "forethought": the model states what it expects
+*Proneia* is Greek for "forethought": the model states what it expects
 before it acts.
 
 ## Decisions (from the owner)
 
 | Topic | Decision |
 | --- | --- |
-| Language | Rust core, compiled to a single static binary. Builds as `prometheus`, with the short alias `pm`. |
-| Extensibility | Plugins run out of process and speak JSON-RPC 2.0 over stdio, so they can be written in any language. Prometheus ships a TypeScript SDK and accepts in-process Rust `Extension`s. Prompts, predicates, tools, themes and safety lists can all be changed in TOML config. |
+| Language | Rust core, compiled to a single static binary. Builds as `proneia`, with the short alias `pm`. |
+| Extensibility | Plugins run out of process and speak JSON-RPC 2.0 over stdio, so they can be written in any language. Proneia ships a TypeScript SDK and accepts in-process Rust `Extension`s. Prompts, predicates, tools, themes and safety lists can all be changed in TOML config. |
 | Interface | Inline scrolling terminal output, like Pi or Claude Code. It is not a full-screen app. Each chain renders as a **live chain rail**: steps tick off as their predicates pass, a surprise flares, and rollbacks show as markers. A footer shows turns used and turns saved. |
-| Theme | **Ember**: a warm dark palette with ember/amber accents. Checks that pass glow, and surprises flare. `ash` (low-color) and `mono` themes are also included. |
+| Theme | **Starlight**: a night-sky palette with soft sky and antique gold accents. Checks that pass shine gold, and surprises flare. `ember` (warm), `ash` (low-color) and `mono` themes are also included. |
 | v1 providers | Claude subscription, Anthropic API key, OpenAI-compatible (OpenAI, OpenRouter, vLLM, SGLang, Ollama, llama.cpp, LM Studio), Gemini. |
 
 ### Claude subscription: how and why
 
 Two paths exist, and the user picks one:
 
-**`prometheus login claude-oauth`** (default menu choice 1) runs Prometheus's
-own OAuth flow in `prometheus-models/src/claude_oauth.rs`: PKCE, a localhost
+**`proneia login claude-oauth`** (default menu choice 1) runs Proneia's
+own OAuth flow in `proneia-models/src/claude_oauth.rs`: PKCE, a localhost
 callback on port 53692 with a paste fallback, and refresh against
 `platform.claude.com`. Tokens are stored under the `claude-oauth` provider in
-`~/.prometheus/auth.json`, and `claude-oauth:<model>` is the Messages API adapter
+`~/.proneia/auth.json`, and `claude-oauth:<model>` is the Messages API adapter
 with those tokens: `Authorization: Bearer`, the `claude-code-20250219` and
 `oauth-2025-04-20` betas, a `claude-cli` user agent and a leading "You are
 Claude Code" system block, refreshing the token when it expires. Like Pi, it
@@ -37,10 +37,10 @@ Anthropic's terms for those tokens and may be blocked.
 
 **The `claude-code` provider** drives the user's own, already signed-in
 **Claude Code CLI** in its documented non-interactive mode. It calls `claude -p`
-with built-in tools disabled, Prometheus's own system prompt, and
+with built-in tools disabled, Proneia's own system prompt, and
 `--json-schema` set to the chain schema, so Claude Code makes the model calls
-with its own authentication and Prometheus handles no token.
-`prometheus login claude-code` checks `claude auth status` and, if needed,
+with its own authentication and Proneia handles no token.
+`proneia login claude-code` checks `claude auth status` and, if needed,
 starts `claude auth login`.
 
 The Anthropic API-key provider is the direct path when the user has API
@@ -48,13 +48,13 @@ credits.
 
 ## Crate map
 
-Every crate depends only on `prometheus-protocol`. The exception is
-`prometheus-cli`, which wires all the crates into the binary. Crates talk to
+Every crate depends only on `proneia-protocol`. The exception is
+`proneia-cli`, which wires all the crates into the binary. Crates talk to
 each other only through traits in the protocol crate, so each one can be built
 and tested on its own against mocks.
 
 ```
-prometheus-protocol   shared types + traits (frozen; additive changes only)
+proneia-protocol   shared types + traits (frozen; additive changes only)
   chain.rs            Chain, Step, Action (read/shell/edit/write/finish/custom)
   expect.rs           Expect (predicate set), Observation, PredicateResult
   validate.rs         structural validation (mutating steps need real predicates, ...)
@@ -68,45 +68,45 @@ prometheus-protocol   shared types + traits (frozen; additive changes only)
   config.rs           Config (TOML), with defaults for everything
   schema.rs           chain JSON schema (run_chain tool input)
 
-prometheus-expect     BuiltinChecker: ExpectationChecker (exit, contains, matches, tests, applied, ...)
+proneia-expect     BuiltinChecker: ExpectationChecker (exit, contains, matches, tests, applied, ...)
                       + test-runner parsers: pytest, Jest, Go test, JUnit XML
-prometheus-checkpoint GitCheckpoints: CheckpointBackend (hidden refs + temporary index; shadow repo for non-git dirs)
-prometheus-exec       Executor: ChainRunner. Validates, classifies, approves, checkpoints,
+proneia-checkpoint GitCheckpoints: CheckpointBackend (hidden refs + temporary index; shadow repo for non-git dirs)
+proneia-exec       Executor: ChainRunner. Validates, classifies, approves, checkpoints,
                       runs steps, checks expectations, stops on the first surprise, rolls back,
                       truncates output, writes logs, renders the model-facing result text
                       edits.rs: multi-edit (`edit` with `edits: [{find, replace, all?}]`, all
                       pairs or none) and the "rewrote N KB, M% unchanged" note on large writes;
                       procs.rs: background processes (`shell` + `background`, `logs`, `stop`),
                       killed as whole trees (Job Object / process group) on stop, cancel, exit
-prometheus-models     adapters: anthropic (API key), claude_code (subscription via CLI),
+proneia-models     adapters: anthropic (API key), claude_code (subscription via CLI),
                       openai (OpenAI-compatible), gemini; parse.rs (tolerant chain parser);
                       registry.rs (provider:model -> adapter); auth.rs (stored keys, login)
-prometheus-core       Agent: turn loop, context building (stable prefix + append-only log),
+proneia-core       Agent: turn loop, context building (stable prefix + append-only log),
                       system prompt + worked examples, adaptive chain length, notes,
                       observation masking, session persistence, config loading;
                       generate.rs: the parallel `generate` step (parts written by
                       concurrent side calls on a second adapter, metered via UsageMeter;
                       opt-in with `[agent] generate = true`)
                       skills.rs: skills in Claude Code's SKILL.md format (built-in
-                      `skill-builder`, ~/.prometheus/skills, .prometheus/skills, .claude/skills);
+                      `skill-builder`, ~/.proneia/skills, .proneia/skills, .claude/skills);
                       names + descriptions in the prompt, the read-only `skill` step loads one,
-                      `/skills` and `prometheus skills` list/show/scaffold
-prometheus-plugin     PluginHost: spawns plugins, JSON-RPC over stdio, wraps each as an Extension
-prometheus-web        built-in `fetch` (URL -> readable markdown, full text saved under logs/web/)
+                      `/skills` and `proneia skills` list/show/scaffold
+proneia-plugin     PluginHost: spawns plugins, JSON-RPC over stdio, wraps each as an Extension
+proneia-web        built-in `fetch` (URL -> readable markdown, full text saved under logs/web/)
                       and `search` (Brave Search / Tavily / SearXNG API the user configured),
                       offered as a read-only Extension; `[web]` in config.toml, keys from env vars
                       Claude models on the Anthropic API (anthropic, claude-oauth) search on
                       their own instead: the adapter adds the server-side `web_search` tool and
                       the `search` step is not offered; `[web] search = "<provider>"|"off"`
                       turns that off, as does `web_search = false` on the provider
-prometheus-browser    ScreenshotTool: the `screenshot` step, an in-process Extension. Starts a
+proneia-browser    ScreenshotTool: the `screenshot` step, an in-process Extension. Starts a
                       headless Chrome/Chromium/Edge/Brave per shot and drives it over CDP
                       (WebSocket): waits for load + quiet network, captures, reports console
                       errors and failed requests; images reach the model via ToolOutput.images
-prometheus-tui        inline renderer: chain rail, streaming text, approvals, input line,
+proneia-tui        inline renderer: chain rail, streaming text, approvals, input line,
                       slash commands, footer, themes; `demo` replay mode
-prometheus-cli        `prometheus` / `pm` binary: clap commands, wiring, run modes
-sdk/typescript        @prometheus-agent/sdk: definePlugin() for JSON-RPC plugins
+proneia-cli        `proneia` / `pm` binary: clap commands, wiring, run modes
+sdk/typescript        @proneia-agent/sdk: definePlugin() for JSON-RPC plugins
 examples/plugins/     example plugins (TypeScript + Python)
 ```
 
@@ -153,21 +153,21 @@ threshold.
 
 | Path | Purpose |
 | --- | --- |
-| `~/.prometheus/config.toml` | global config |
-| `~/.prometheus/auth.json` | stored API keys (owner-only permissions) |
-| `~/.prometheus/models.json` | learned adaptive chain length per model |
-| `~/.prometheus/AGENTS.md` | optional instructions for every project; in the system prompt before the project's |
-| `<ws>/.prometheus/config.toml` | project config (overrides global) |
+| `~/.proneia/config.toml` | global config |
+| `~/.proneia/auth.json` | stored API keys (owner-only permissions) |
+| `~/.proneia/models.json` | learned adaptive chain length per model |
+| `~/.proneia/AGENTS.md` | optional instructions for every project; in the system prompt before the project's |
+| `<ws>/.proneia/config.toml` | project config (overrides global) |
 | `<ws>/AGENTS.md`, else `<ws>/CLAUDE.md` | project instructions in the system prompt (40 KB cap with the user file; `agent.project_instructions = false` turns both off) |
-| `~/.prometheus/skills/<name>/SKILL.md` | user skills, offered in every project |
-| `<ws>/.prometheus/skills/<name>/SKILL.md`, `<ws>/.claude/skills/<name>/SKILL.md` | project skills (override user skills of the same name); `agent.skills = false` turns skills off |
-| `<ws>/.prometheus/notes.md` | one line per surprise; loaded into the stable prefix |
-| `<ws>/.prometheus/logs/<chain>-<step>.log` | full step output |
-| `<ws>/.prometheus/logs/bg-<name>.log` | output of a background process (`shell` with `background`) |
-| `<ws>/.prometheus/logs/web/<host>-<hash>.md` | whole converted text of a `fetch` (`.json`/`.txt` for those) |
-| `<ws>/.prometheus/screenshots/shot-<ms>.png` | full-size PNG of each `screenshot` step |
-| `<ws>/.prometheus/sessions/<id>.jsonl` | event log, used for resume and replay |
-| `refs/prometheus/<task-id>/<chain>-<step>` | checkpoints (git) |
+| `~/.proneia/skills/<name>/SKILL.md` | user skills, offered in every project |
+| `<ws>/.proneia/skills/<name>/SKILL.md`, `<ws>/.claude/skills/<name>/SKILL.md` | project skills (override user skills of the same name); `agent.skills = false` turns skills off |
+| `<ws>/.proneia/notes.md` | one line per surprise; loaded into the stable prefix |
+| `<ws>/.proneia/logs/<chain>-<step>.log` | full step output |
+| `<ws>/.proneia/logs/bg-<name>.log` | output of a background process (`shell` with `background`) |
+| `<ws>/.proneia/logs/web/<host>-<hash>.md` | whole converted text of a `fetch` (`.json`/`.txt` for those) |
+| `<ws>/.proneia/screenshots/shot-<ms>.png` | full-size PNG of each `screenshot` step |
+| `<ws>/.proneia/sessions/<id>.jsonl` | event log, used for resume and replay |
+| `refs/proneia/<task-id>/<chain>-<step>` | checkpoints (git) |
 
 ## Plugin protocol (JSON-RPC 2.0, newline-delimited, over stdio)
 
@@ -186,7 +186,7 @@ A plugin can send these to the host:
 - `log {level, message}`, a notification
 - `notice {level, message}`, a notification shown in the UI
 
-Types use the serde JSON shapes in `prometheus-protocol`.
+Types use the serde JSON shapes in `proneia-protocol`.
 
 ## Conventions for everyone building this
 
@@ -197,13 +197,13 @@ Types use the serde JSON shapes in `prometheus-protocol`.
   `CARGO_TARGET_DIR=target/<your-session-name> cargo test -p <crate>`.
   Your own target dir means builds running in parallel don't block on each
   other's lock.
-- Only the owner edits a crate's files. Don't edit `prometheus-protocol`. If you
+- Only the owner edits a crate's files. Don't edit `proneia-protocol`. If you
   truly need a change there, write it up in your final report instead and use
   a local type meanwhile.
 - Prefer the dependencies already declared. If you need a new one, add it to
   **your crate's** `Cargo.toml` with an explicit version (not
   `workspace = true`), and mention it in your report.
-- Prometheus must work on Windows, macOS and Linux. Shell steps run through
+- Proneia must work on Windows, macOS and Linux. Shell steps run through
   `bash -c` when bash is on PATH (Git Bash on Windows), otherwise
   `powershell -NoProfile -Command` on Windows or `sh -c` elsewhere.
 - Don't commit, switch branches or touch git state in this checkout. Many

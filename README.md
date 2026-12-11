@@ -1,7 +1,7 @@
-# Prometheus
+# Proneia
 
 **A run-ahead coding agent.** The model writes a short chain of actions and
-says what each one should produce. Prometheus checks those predictions in
+says what each one should produce. Proneia checks those predictions in
 plain code and calls the model again only when one is wrong.
 
 ```
@@ -16,22 +16,22 @@ plain code and calls the model again only when one is wrong.
 
 Most agents call the model after every tool action, even when the action only
 confirms what the model already expected: the edit applied, the test passed.
-In Prometheus each step carries an expectation, such as `{"exit": 0, "contains": "passed"}`.
+In Proneia each step carries an expectation, such as `{"exit": 0, "contains": "passed"}`.
 The harness runs the chain and checks every expectation in milliseconds. It
 stops at the first **surprise** and rolls the workspace back to a git
 checkpoint. Only then does it ask the model again, with a compact report of
 what was expected and what happened. The design is in [docs/spec.md](docs/spec.md).
 
-*Prometheus* means "forethought" in Greek.
+*Proneia* means "forethought" in Greek.
 
 ## Quick start
 
 ```sh
-cargo install --path crates/prometheus-cli   # installs `prometheus` and the short alias `pm`
-prometheus demo                              # watch a scripted run; no model, no changes
-prometheus login                             # Claude subscription or API keys
-prometheus                                   # interactive session in the current directory
-prometheus -p "make the failing test pass"   # one task, then exit
+cargo install --path crates/proneia-cli   # installs `proneia` and the short alias `pm`
+proneia demo                              # watch a scripted run; no model, no changes
+proneia login                             # Claude subscription or API keys
+proneia                                   # interactive session in the current directory
+proneia -p "make the failing test pass"   # one task, then exit
 ```
 
 ### Models
@@ -39,22 +39,22 @@ prometheus -p "make the failing test pass"   # one task, then exit
 | Spec | What it uses |
 | --- | --- |
 | `claude-code:opus` (default), `claude-code:sonnet`, … | Your **Claude Pro/Max subscription**, through your own signed-in [Claude Code](https://claude.com/claude-code) CLI (`claude -p`) |
-| `anthropic:claude-opus-5-5` | Anthropic API key (`ANTHROPIC_API_KEY` or `prometheus login`) |
+| `anthropic:claude-opus-5-5` | Anthropic API key (`ANTHROPIC_API_KEY` or `proneia login`) |
 | `openai:gpt-5`, `openrouter:<model>` | OpenAI-compatible APIs |
 | `ollama:qwen3:8b`, `vllm:…`, `llamacpp:…`, `lmstudio:…`, `sglang:…` | Local OpenAI-compatible servers |
 | `gemini:gemini-3-pro` | Gemini API |
 
-Prometheus asks every model for the same chain format, in the strongest form
+Proneia asks every model for the same chain format, in the strongest form
 the model supports: native tool calling, then JSON-schema output, then plain
 text with a forgiving parser. Any model that can write JSON can drive it.
 Chain length adapts per model: when a model's predictions fail too often,
-Prometheus falls back to one step per call, the same as a classic agent.
+Proneia falls back to one step per call, the same as a classic agent.
 
 **About the Claude subscription:** Anthropic's terms let a consumer Claude
-plan be used only by Claude Code and Claude.ai. Prometheus therefore never
+plan be used only by Claude Code and Claude.ai. Proneia therefore never
 handles your Claude login and never impersonates Claude Code. It runs the
 official CLI, which you sign in to yourself with `claude auth login` or
-`prometheus login`.
+`proneia login`.
 
 ## In the session
 
@@ -63,24 +63,24 @@ official CLI, which you sign in to yourself with `claude auth login` or
   and rolled-back steps show `↩ undone`.
 - **Footer**: model calls used, calls saved compared with a one-step loop,
   clean-chain rate, chain cap, tokens and cost.
-- **Approvals**: by default Prometheus asks only before irreversible steps,
+- **Approvals**: by default Proneia asks only before irreversible steps,
   such as `git push` or deploys. Those never run inside a multi-step chain.
   Change this with `[safety] mode`, or pass `--yolo` inside a sandbox.
 - **Commands**: `/model`, `/cap <n>`, `/undo` (roll back the last chain),
   `/notes`, `/stats`, `/login`, `/help`, `/quit`, plus commands from plugins.
-- **Notes**: each surprise adds a line to `.prometheus/notes.md`. The next
+- **Notes**: each surprise adds a line to `.proneia/notes.md`. The next
   session loads it, so the agent doesn't repeat the same wrong guess.
 
 ## Benchmark
 
-`prometheus bench` runs five small coding tasks twice, once with run-ahead and
+`proneia bench` runs five small coding tasks twice, once with run-ahead and
 once in baseline mode, then prints model calls, tokens, cost and pass rate side
 by side. Each run gets a throwaway directory, so your workspace is untouched.
-Results are also saved to `.prometheus/bench/<time>.json`.
+Results are also saved to `.proneia/bench/<time>.json`.
 
 ```
-prometheus bench --model claude-code:sonnet
-prometheus bench --tasks fix-bug,csv --only baseline --timeout 120 --max-calls 10
+proneia bench --model claude-code:sonnet
+proneia bench --tasks fix-bug,csv --only baseline --timeout 120 --max-calls 10
 ```
 
 Tasks are `fix-bug`, `add-flag`, `rename`, `snake` and `csv`. It needs Python
@@ -99,10 +99,10 @@ both arms passed and finished on their own.
 
 ## Configure and extend
 
-- `prometheus config --init` writes a starter `.prometheus/config.toml`.
-  Global defaults live in `~/.prometheus/config.toml`. You can set the model,
+- `proneia config --init` writes a starter `.proneia/config.toml`.
+  Global defaults live in `~/.proneia/config.toml`. You can set the model,
   provider endpoints and prices, chain limits, final checks, safety patterns,
-  the theme (`ember`, `ash`, `mono` or your own TOML) and extra system-prompt
+  the theme (`starlight`, `ember`, `ash`, `mono` or your own TOML) and extra system-prompt
   text.
 - **Plugins in any language** talk JSON-RPC over stdio. They can add step
   types, expectation predicates, slash commands and system-prompt text,
@@ -110,7 +110,7 @@ both arms passed and finished on their own.
   [docs/plugins.md](docs/plugins.md), the TypeScript SDK in
   [sdk/typescript](sdk/typescript) and the examples in
   [examples/plugins](examples/plugins).
-- **Rust**: every part sits behind a trait in `prometheus-protocol`, so you
+- **Rust**: every part sits behind a trait in `proneia-protocol`, so you
   can swap the checkpoint backend, the model adapter, the expectation checker
   or the whole executor. See [docs/architecture.md](docs/architecture.md).
 
@@ -118,14 +118,14 @@ both arms passed and finished on their own.
 
 | Crate | Role |
 | --- | --- |
-| `prometheus-protocol` | Shared types and traits: chains, expectations, events, extension points |
-| `prometheus-exec` | Runs chains: validate, classify, approve, checkpoint, run, check, roll back |
-| `prometheus-checkpoint` | Git checkpoints in hidden refs; never touches your index, branches or stash |
-| `prometheus-expect` | Predicates and parsers for pytest, Jest/Vitest, go test and JUnit |
-| `prometheus-models` | Claude (CLI and API), OpenAI-compatible and Gemini adapters, plus the tolerant parser |
-| `prometheus-core` | Agent loop, system prompt, adaptive chain length, notes, masking, sessions |
-| `prometheus-plugin` | JSON-RPC plugin host |
-| `prometheus-tui` | Inline terminal UI and themes ([design notes](docs/design/tui.md)) |
-| `prometheus-cli` | The `prometheus` / `pm` binary |
+| `proneia-protocol` | Shared types and traits: chains, expectations, events, extension points |
+| `proneia-exec` | Runs chains: validate, classify, approve, checkpoint, run, check, roll back |
+| `proneia-checkpoint` | Git checkpoints in hidden refs; never touches your index, branches or stash |
+| `proneia-expect` | Predicates and parsers for pytest, Jest/Vitest, go test and JUnit |
+| `proneia-models` | Claude (CLI and API), OpenAI-compatible and Gemini adapters, plus the tolerant parser |
+| `proneia-core` | Agent loop, system prompt, adaptive chain length, notes, masking, sessions |
+| `proneia-plugin` | JSON-RPC plugin host |
+| `proneia-tui` | Inline terminal UI and themes ([design notes](docs/design/tui.md)) |
+| `proneia-cli` | The `proneia` / `pm` binary |
 
 Run the tests with `cargo test --workspace`.

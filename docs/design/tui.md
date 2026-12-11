@@ -1,9 +1,9 @@
-# Prometheus TUI: design language
+# Proneia TUI: design language
 
-The terminal UI is the face of Prometheus. Its job is to make one idea
+The terminal UI is the face of Proneia. Its job is to make one idea
 visible at a glance: **the model predicts, the harness checks in plain code,
 and the model is called again only when a prediction fails.** Every visual
-choice below serves that idea. Code: `crates/prometheus-tui`.
+choice below serves that idea. Code: `crates/proneia-tui`.
 
 ## Principles
 
@@ -34,10 +34,10 @@ choice below serves that idea. Code: `crates/prometheus-tui`.
 
 ## Layout
 
-Scrollback, top to bottom (from `prometheus demo`, trimmed):
+Scrollback, top to bottom (from `proneia demo`, trimmed):
 
 ```
-╭─ ▲ prometheus 0.1.0 ─────────────────────────────────────────────────╮   welcome card (once)
+╭─ ▲ proneia 0.1.0 ─────────────────────────────────────────────────╮   welcome card (once)
 │  Runs ahead of the model. It plans …     Reading the rail            │
 │                                          ○ pending   the prediction… │
 │  model  Opus 5.5 claude-code, subscr…    ✓ held      it turns gold…  │
@@ -88,9 +88,9 @@ The live region under it, while a chain runs:
   calls 3   ▰▰▰▱▱▱ saved 5 (63%)   clean 67%   cap 6   ctx 7%              ? shortcuts
 ```
 
-* **Three voices.** The user's message starts with an ember `›` at column
+* **Three voices.** The user's message starts with an accent `›` at column
   0, in bold text, wrapped lines hanging at column 2. The model's prose
-  starts with an ember `▲` at column 0, in `text`, hanging at column 2,
+  starts with an accent `▲` at column 0, in `text`, hanging at column 2,
   with one blank line above and below each block (streamed prose too). The
   rail is the third voice: structure, not speech.
 * **Indent is hierarchy.** Column 2 is for blocks (chain header, notices,
@@ -125,7 +125,7 @@ The CLI sends the model, cwd, branch and last session first, in print mode
 too, so every mode shows real model names; in print mode the welcome
 comes with `SessionStarted`, as before. Plain and print mode, whose width
 is a guess, always get the compact three-line header. A faint rounded frame titled
-`▲ prometheus <version>`. The left column says what Prometheus does, then `model`
+`▲ proneia <version>`. The left column says what Proneia does, then `model`
 (display name, route, auth kind), `cwd` (home-shortened, with the git
 branch in steel) and `chain` ("up to N steps per model call"). From 80
 columns a right column adds the "Reading the rail" legend (pending, held,
@@ -179,70 +179,82 @@ that were not rolled back. **Every number covers this task only**: the UI
 snapshots the session totals when a task starts and shows the difference.
 Status row 2 keeps the session totals.
 
-## Palette: ember (default)
+## Palette: starlight (default)
 
 The palette assumes a dark background and paints no background color, so
 it works with the user's own terminal background. All text pairs pass WCAG
-AA (4.5:1) on Windows Terminal's `#0C0C0C`, VS Code's `#1E1E1E` and One
-Half Dark's `#282C34`. The *faint* role is the exception. It is used only for
-rules and separators, never for text.
+AA (4.5:1) on Windows Terminal's `#0C0C0C`, VS Code's `#1E1E1E`, One Half
+Dark's `#282C34` and midnight indigo `#021024`, the background the palette
+was drawn for. The *faint* role is the exception. It is used only for rules
+and separators, never for text.
+
+The source palette is royal space blue `#152550`, midnight indigo `#021024`,
+antique gold `#C6A25F` and soft sky `#8EB8E5`. The two dark tones are too dark
+to read as text, so they set the hue of the grays and the faint role, and
+midnight indigo is the suggested terminal background.
 
 | Role | Hex | Contrast on #0C0C0C | Used for |
 | --- | --- | --- | --- |
-| text | `#ECE1D1` bone | 15.1 | primary text, targets |
-| muted | `#A3968A` warm gray | 6.8 | ids, labels, pending predictions, output tails |
-| faint | `#5E534A` | structure only | frames, the rail spine, rules, the output-tail bar |
-| dim | `#857869` | 4.55 | undone and skipped steps |
-| accent | `#F2893B` ember | 7.8 | prompt, chain ids, running work, key letters |
-| pass | `#F5C451` gold | 12.0 | confirmed predictions (the glow), savings |
-| pass_flash | `#FFF0C2` bold | — | the first ~0.45 s after a pass |
-| surprise | `#FF5A3C` flare, bold | 6.3 | failed predictions, "got" |
+| text | `#E4E9F2` pearl | 16.1 | primary text, targets |
+| muted | `#A3AFC6` blue-gray | 8.9 | ids, labels, pending predictions, output tails |
+| faint | `#44527F` space blue | structure only | frames, the rail spine, rules, the output-tail bar |
+| dim | `#8A96B0` | 6.6 | undone and skipped steps |
+| accent | `#8EB8E5` soft sky | 9.4 | prompt, chain ids, running work, key letters |
+| pass | `#C6A25F` antique gold | 8.1 | confirmed predictions (the shine), savings |
+| pass_flash | `#F4E6C3` bold | — | the first ~0.45 s after a pass |
+| surprise | `#F46D57` coral flare, bold | 6.7 | failed predictions, "got" |
 | surprise_flash | flare, reversed | — | the first ~0.9 s after a surprise |
-| rewind | `#8FB0C7` steel | 8.6 | ⟲ checkpoints, ↩ rollbacks, `atomic` |
-| warn | `#F0A848` | 9.7 | warnings, cap lowered |
-| code | `#DDBF94` sand | 11.1 | inline code and code blocks in prose |
-| heading | ember, bold | — | markdown headings |
-| diff_add | `#A9C77D` sage | 10.4 | `+` lines of an edit diff |
-| diff_del | `#E08E7B` clay | 7.8 | `−` lines of an edit diff |
+| rewind | `#B3A4E6` lavender | 8.7 | ⟲ checkpoints, ↩ rollbacks, `atomic` |
+| warn | `#E8B04F` amber | 10.0 | warnings, cap lowered |
+| code | `#C3CCE6` periwinkle | 12.2 | inline code and code blocks in prose |
+| heading | soft sky, bold | — | markdown headings |
+| diff_add | `#93C5A4` seafoam | 10.0 | `+` lines of an edit diff |
+| diff_del | `#E09A9A` rose | 8.6 | `−` lines of an edit diff |
 
-Why these colors: ember and gold are the same fire at two temperatures. Work
-in progress burns ember, and a confirmed prediction glows gold. A surprise
-gets the hottest red. Checkpoints and rollbacks get the only **cool** color
-in the theme, because they move time backwards. Each meaning has its own
-hue, and no hue is used for decoration. The diff colors are muted on
-purpose (sage and clay, not green and red) so a diff never outshines a gold
-prediction or a flare surprise.
+Why these colors: the sky is what is still unfolding and the gold is what
+has been foreseen. Work in progress glows soft sky, and a confirmed
+prediction shines antique gold, so gold always means "this came true" and is
+never used for decoration. A surprise gets a warm coral, the one hot color
+on a cool screen. Checkpoints and rollbacks get lavender, set apart from the
+sky because they move time backwards. The diff colors are muted on purpose
+(seafoam and rose, not green and red) so a diff never outshines a gold
+prediction or a coral surprise.
 
 **Frames** take their color from what they hold: `faint` for the welcome
 card, the input box and the Done card; `accent` for an approval; `surprise`
 for the bypass input box and the bypass confirm.
 
-**The coal.** In truecolor, the running step's `●` keeps its shape and its
-color moves through ten ember shades (`coal` in the theme file), like a
-glowing coal. In 256- and 16-color terminals the glyph turns instead
-(`◦ • ● •`; ASCII `- \ | /`). The thinking indicator uses the same coal.
+**The star.** In truecolor, the running step's `●` keeps its shape and its
+color twinkles through ten sky shades (`coal` in the theme file, a name kept
+from the ember theme). In 256- and 16-color terminals the glyph turns
+instead (`◦ • ● •`; ASCII `- \ | /`). The thinking indicator uses the same
+frames.
 
 ### Fallbacks
 
-* **256 colors:** each role lists an explicit `ansi256` index. Roles without
-  one are mapped to the nearest index in the 6×6×6 cube or the gray ramp.
-* **16 colors:** each role names an ANSI color explicitly: accent `yellow`,
-  pass `bright-yellow`, surprise `bright-red`, rewind `cyan`, diff_add
+* **256 colors:** a role may list an explicit `ansi256` index. Roles without
+  one (all of starlight's) are mapped to the nearest index in the 6×6×6 cube
+  or the gray ramp.
+* **16 colors:** each role names an ANSI color explicitly: accent `cyan`,
+  pass `yellow`, warn `bright-yellow`, surprise `bright-red`, rewind `magenta`, diff_add
   `green`, diff_del `red`, muted, faint and dim `bright-black`, and text the
   terminal default.
-* **No color** (`NO_COLOR`, `TERM=dumb`, `PROMETHEUS_COLOR=none`): only
+* **No color** (`NO_COLOR`, `TERM=dumb`, `PRONEIA_COLOR=none`): only
   attributes remain (bold, reverse). Glyphs carry the state.
-* **Detection order:** `PROMETHEUS_COLOR` (`truecolor|256|16|none`), then
+* **Detection order:** `PRONEIA_COLOR` (`truecolor|256|16|none`), then
   `NO_COLOR`, then `TERM=dumb`, `COLORTERM`, `WT_SESSION`, `TERM_PROGRAM`
   (Apple Terminal → 256), then `TERM` containing `256`. A bare Windows
   console is treated as truecolor. Anything else gets 16 colors.
 
 ## Other themes
 
+* **ember**: the original warm palette. Work in progress burns ember
+  `#F2893B`, confirmed predictions glow gold `#F5C451`, surprises flare red
+  and checkpoints are steel blue. Pick it with `theme = "ember"`.
 * **ash**: low-color. Grays do all the work. Red is kept for surprises only,
   and checkpoints are a cool gray in italics. Diffs are a light and a dark
-  gray, and the `+` / `−` signs carry the meaning. Use it when ember feels
-  too loud, or on a 16-color terminal.
+  gray, and the `+` / `−` signs carry the meaning. Use it when starlight feels
+  too busy, or on a 16-color terminal.
 * **mono**: no color at all. Meaning comes from bold, dim, underline,
   reverse and glyphs (diff additions bold, removals dim). Use it on light
   backgrounds, in logs, and with screen readers.
@@ -272,7 +284,7 @@ glowing coal. In 256- and 16-color terminals the glyph turns instead
 | diff added / removed | `+` / `−` | `+` / `-` |
 | bypass | `!` | `!` |
 
-ASCII is used when `ui.unicode = false`, when `PROMETHEUS_ASCII=1`, or on
+ASCII is used when `ui.unicode = false`, when `PRONEIA_ASCII=1`, or on
 the Linux console (`TERM=linux`).
 
 ## States of a step
@@ -322,7 +334,7 @@ Each summary line starts with the spine's `╰`.
   and status row 2 warns after the first. Ctrl-D on an empty prompt quits.
 * **Typing while a task runs** is allowed. Sent messages are listed as
   `queued` above the input box and delivered in order.
-* **Approval** takes the place of the input box: an ember frame titled
+* **Approval** takes the place of the input box: an accent frame titled
   `Run chain c2?` with a one-line summary ("2 steps change files,
   checkpointed first · 1 step is irreversible (s5)") and a list of choices.
   While it waits, the rail tags each mutating step. In `ask` mode the
@@ -391,7 +403,7 @@ height, and this live region grows and shrinks.
 
 ```toml
 name = "campfire"
-base = "ember"            # roles you leave out come from here
+base = "starlight"        # roles you leave out come from here
 [roles.pass]
 fg = "#9BE564"            # truecolor
 ansi256 = 149             # optional; derived when missing

@@ -1,5 +1,5 @@
 target/
 node_modules/
 dist/
-.prometheus/logs/
-.prometheus/sessions/
+.proneia/logs/
+.proneia/sessions/

@@ -1,6 +1,6 @@
 # py-lint
 
-An example Prometheus plugin in one file of plain Python 3.7+, with no SDK
+An example Proneia plugin in one file of plain Python 3.7+, with no SDK
 and no dependencies. It speaks the JSON-RPC protocol directly.
 
 It adds a read-only `lint` step type whose report goes back to the model,
@@ -11,7 +11,7 @@ and invalid JSON (E900). The tool exits 0 when everything is clean and 1
 otherwise.
 
 ```toml
-# .prometheus/config.toml
+# .proneia/config.toml
 [[plugins]]
 name = "py-lint"
 command = "python"          # or python3

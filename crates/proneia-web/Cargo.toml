@@ -1,0 +1,23 @@
+[package]
+name = "proneia-web"
+description = "Built-in web steps: `fetch` (a URL as readable markdown) and `search` (a configured search API)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+proneia-protocol.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# HTML parsing for the page-to-markdown conversion.
+scraper = "0.29"
+# Decoding pages that are not UTF-8 (charset from the header or a <meta>).
+encoding_rs = "0.8"
+url = "2"
+
+[dev-dependencies]
+tempfile.workspace = true

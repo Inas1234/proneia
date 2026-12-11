@@ -1,4 +1,4 @@
-// ts-guard: an example Prometheus plugin written with the TypeScript SDK.
+// ts-guard: an example Proneia plugin written with the TypeScript SDK.
 //
 // - `before_chain` blocks any chain whose steps touch a protected path
 //   (configurable globs), before anything runs.
@@ -11,11 +11,11 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
-import { block, definePlugin, isBuiltinStep, stepPaths, type Chain, type Step } from "@prometheus-agent/sdk";
+import { block, definePlugin, isBuiltinStep, stepPaths, type Chain, type Step } from "@proneia-agent/sdk";
 
 import { PathGuard, shellWords } from "./glob.js";
 
-const DEFAULT_PROTECTED = [".env", ".env.*", "*.pem", "*.key", "secrets/**", ".git/**", ".prometheus/config.toml"];
+const DEFAULT_PROTECTED = [".env", ".env.*", "*.pem", "*.key", "secrets/**", ".git/**", ".proneia/config.toml"];
 
 let guard = new PathGuard(DEFAULT_PROTECTED, process.cwd());
 let guardReads = false;

@@ -36,9 +36,9 @@ export interface PluginContext {
   readonly config: Record<string, unknown>;
   /** The host's name and version, if it sent them. */
   readonly host: { name: string; version: string } | undefined;
-  /** Write to the plugin log (`.prometheus/logs/plugins/<name>.log`). */
+  /** Write to the plugin log (`.proneia/logs/plugins/<name>.log`). */
   log(level: LogLevel, message: string): void;
-  /** Show a one-line notice in the Prometheus UI. */
+  /** Show a one-line notice in the Proneia UI. */
   notice(message: string, level?: NoticeLevel): void;
 }
 
@@ -391,7 +391,7 @@ export function runPlugin(definition: PluginDefinition, options: RunOptions = {}
  * top level of the plugin's entry file.
  *
  * ```ts
- * import { definePlugin } from "@prometheus-agent/sdk";
+ * import { definePlugin } from "@proneia-agent/sdk";
  * definePlugin({
  *   name: "hello",
  *   tools: { hello: { description: "Say hello", sideEffect: "readonly", observe: true, run: () => "hi" } },

@@ -6,21 +6,21 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/prometheus-agent/prometheus"
+repository = "https://github.com/proneia-agent/proneia"
 rust-version = "1.85"
 
 [workspace.dependencies]
 # internal
-prometheus-protocol = { path = "crates/prometheus-protocol" }
-prometheus-expect = { path = "crates/prometheus-expect" }
-prometheus-checkpoint = { path = "crates/prometheus-checkpoint" }
-prometheus-exec = { path = "crates/prometheus-exec" }
-prometheus-models = { path = "crates/prometheus-models" }
-prometheus-core = { path = "crates/prometheus-core" }
-prometheus-plugin = { path = "crates/prometheus-plugin" }
-prometheus-tui = { path = "crates/prometheus-tui" }
-prometheus-web = { path = "crates/prometheus-web" }
-prometheus-browser = { path = "crates/prometheus-browser" }
+proneia-protocol = { path = "crates/proneia-protocol" }
+proneia-expect = { path = "crates/proneia-expect" }
+proneia-checkpoint = { path = "crates/proneia-checkpoint" }
+proneia-exec = { path = "crates/proneia-exec" }
+proneia-models = { path = "crates/proneia-models" }
+proneia-core = { path = "crates/proneia-core" }
+proneia-plugin = { path = "crates/proneia-plugin" }
+proneia-tui = { path = "crates/proneia-tui" }
+proneia-web = { path = "crates/proneia-web" }
+proneia-browser = { path = "crates/proneia-browser" }
 
 # external
 anyhow = "1"

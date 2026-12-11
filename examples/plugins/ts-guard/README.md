@@ -1,6 +1,6 @@
 # ts-guard
 
-An example Prometheus plugin written with `@prometheus-agent/sdk`.
+An example Proneia plugin written with `@proneia-agent/sdk`.
 
 - **`before_chain` guard.** It blocks any chain that edits, writes, or names
   in a shell command a protected path, before anything runs. Reads are
@@ -18,7 +18,7 @@ npm install && npm run build
 ```
 
 ```toml
-# .prometheus/config.toml
+# .proneia/config.toml
 [[plugins]]
 name = "ts-guard"
 command = "node"
@@ -29,7 +29,7 @@ env = { TS_GUARD_PROTECTED = ".env,.env.*,secrets/**,infra/prod/**" }
 Patterns use gitignore-style globs. A pattern without `/` matches at any
 depth (`.env` matches `config/.env`). `dir/**` matches the directory and
 everything under it. The defaults are `.env`, `.env.*`, `*.pem`, `*.key`,
-`secrets/**`, `.git/**` and `.prometheus/config.toml`. Settings come from
+`secrets/**`, `.git/**` and `.proneia/config.toml`. Settings come from
 the `initialize` config (`protected`, `guardReads`) or from the env vars
 `TS_GUARD_PROTECTED` and `TS_GUARD_READS=1`.
 

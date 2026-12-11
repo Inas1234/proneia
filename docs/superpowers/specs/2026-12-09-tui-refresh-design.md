@@ -7,7 +7,7 @@ this doc wins (it records the owner's later decisions).
 
 ## Intent
 
-The owner wants Prometheus to look and feel like a real coding terminal
+The owner wants Proneia to look and feel like a real coding terminal
 agent, in the family of Claude Code and Pi, instead of "a text bar and some
 basic stuff". Two specific complaints drove the revision:
 
@@ -50,9 +50,9 @@ The model name should also read as the real model ("Opus 5.5"), not the alias
 
 - Inline renderer: scrollback above, only the live region redraws
   (`screen.rs`). Committed lines are never touched again.
-- `prometheus-protocol` takes additive changes only. Every crate other than
-  `prometheus-cli` depends only on the protocol crate.
-- Existing tests in `prometheus-tui` (and e2e tests in `prometheus-cli`)
+- `proneia-protocol` takes additive changes only. Every crate other than
+  `proneia-cli` depends only on the protocol crate.
+- Existing tests in `proneia-tui` (and e2e tests in `proneia-cli`)
   must keep passing or be updated deliberately where the layout changes.
 
 ## Approaches considered
@@ -92,14 +92,14 @@ appears on `SessionStarted`, which fires inside `agent.run` after the first
 message is echoed, and never on `--resume`; the CLI must now send model,
 cwd, branch and last-session data at startup, before an agent exists.) A
 rounded frame titled
-`▲ prometheus <version>`.
+`▲ proneia <version>`.
 
-- Left column: a one-sentence description of what Prometheus does;
+- Left column: a one-sentence description of what Proneia does;
   `model` (display name + route, see §6), `cwd` (home-shortened, with git
   branch in parentheses, see §7), `chain` ("up to N steps per model call").
 - Right column: "Reading the rail" legend (pending, held, surprise, undone,
   in their real glyphs and colors) and "Last session here": the most recent
-  session in `<ws>/.prometheus/sessions/` that has a `TaskFinished`, showing
+  session in `<ws>/.proneia/sessions/` that has a `TaskFinished`, showing
   its summary (one line, truncated), "N model calls instead of M" and a
   relative time. Omit the block if there is none.
 - The mockup's "Try …" line is a fixed, generic tip (builder's call on the
@@ -193,7 +193,7 @@ the last to go.
 
 ### 6. Model display names
 
-- A function in `prometheus-models` maps a resolved model id to a display
+- A function in `proneia-models` maps a resolved model id to a display
   name: `claude-opus-5-5` → "Opus 5.5", `claude-sonnet-5-5` → "Sonnet 5.5",
   `claude-haiku-5-5` → "Haiku 5.5", dated ids (`…-20261201`) handled, older
   ids (`claude-opus-4-8` → "Opus 4.8"). Non-Claude models show their id
@@ -233,7 +233,7 @@ User-facing names map onto the existing `PermissionMode`:
 
 - **Runtime switching:** the mode moves out of the executor's immutable
   config into a shared cell (e.g. an `Arc<AtomicU8>`-backed `ModeCell`
-  type, added to `prometheus-protocol`). The CLI creates it from config,
+  type, added to `proneia-protocol`). The CLI creates it from config,
   gives it to the executor (read at each `approval_reason` and
   `starts_early` call) and to the TUI (written by shift+tab, `/mode`, and
   `a`). A mode change takes effect from the next chain; a chain already
@@ -244,8 +244,8 @@ User-facing names map onto the existing `PermissionMode`:
   stays. Confirmation is asked once per session; after that, cycling into
   bypass is immediate.
 - Starting in bypass via config or the existing `--yolo` flag
-  (`prometheus-cli/src/lib.rs`, `settings()`) needs no confirm.
-- Today the TUI keeps its own "always run" flag (`prometheus-tui/src/lib.rs`,
+  (`proneia-cli/src/lib.rs`, `settings()`) needs no confirm.
+- Today the TUI keeps its own "always run" flag (`proneia-tui/src/lib.rs`,
   "same as answering always"). It is replaced by the mode cell: answering
   `a` writes `auto` to the cell instead.
 - Config keeps accepting the existing kebab-case values; accepting `ask`,

@@ -25,16 +25,16 @@ param(
     [switch]$NoGenerate
 )
 
-$exe = Join-Path $PSScriptRoot "..\target\debug\prometheus.exe"
-if (-not (Test-Path $exe)) { throw "Build first: cargo build -p prometheus-cli ($exe not found)" }
+$exe = Join-Path $PSScriptRoot "..\target\debug\proneia.exe"
+if (-not (Test-Path $exe)) { throw "Build first: cargo build -p proneia-cli ($exe not found)" }
 
 function Measure-Arm([string]$arm, [int]$run) {
     $dir = Join-Path $Root $arm
     if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
     New-Item -ItemType Directory -Force $dir | Out-Null
     if ($NoGenerate) {
-        New-Item -ItemType Directory -Force (Join-Path $dir ".prometheus") | Out-Null
-        [IO.File]::WriteAllText((Join-Path $dir ".prometheus\config.toml"), "[agent]`ngenerate = false`n")
+        New-Item -ItemType Directory -Force (Join-Path $dir ".proneia") | Out-Null
+        [IO.File]::WriteAllText((Join-Path $dir ".proneia\config.toml"), "[agent]`ngenerate = false`n")
     }
 
     $cliArgs = @("-C", $dir, "-p", "--yolo", "--plain", "--model", $Model)
@@ -49,7 +49,7 @@ function Measure-Arm([string]$arm, [int]$run) {
 
     $stats = $null
     $u = @{ in = 0; read = 0; write = 0; out = 0 }
-    $sessions = Join-Path $dir ".prometheus\sessions"
+    $sessions = Join-Path $dir ".proneia\sessions"
     if (Test-Path $sessions) {
         $log = Get-ChildItem $sessions -Filter *.jsonl | Sort-Object LastWriteTime | Select-Object -Last 1
         # Keep every run's log for later reading (the folder is reused).

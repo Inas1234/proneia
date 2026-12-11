@@ -1,5 +1,5 @@
 /**
- * @prometheus-agent/sdk: write Prometheus plugins in TypeScript.
+ * @proneia-agent/sdk: write Proneia plugins in TypeScript.
  *
  * A plugin is a process that speaks newline-delimited JSON-RPC 2.0 on
  * stdin/stdout. `definePlugin` implements the protocol; you supply handlers.
