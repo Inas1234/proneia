@@ -18,6 +18,7 @@ proneia-plugin.workspace = true
 proneia-tui.workspace = true
 proneia-web.workspace = true
 proneia-browser.workspace = true
+proneia-mcp.workspace = true
 anyhow.workspace = true
 clap.workspace = true
 tokio.workspace = true

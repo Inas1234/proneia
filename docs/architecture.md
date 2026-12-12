@@ -103,6 +103,11 @@ proneia-browser    ScreenshotTool: the `screenshot` step, an in-process Extensio
                       headless Chrome/Chromium/Edge/Brave per shot and drives it over CDP
                       (WebSocket): waits for load + quiet network, captures, reports console
                       errors and failed requests; images reach the model via ToolOutput.images
+proneia-mcp        McpHub: MCP connectors. Servers from `<ws>/.mcp.json` and `~/.proneia/mcp.json`
+                      (`{"mcpServers": {...}}`, stdio `command` or streamable HTTP `url`), started
+                      at session start; each tool becomes a step `<server>.<tool>` with an
+                      `arguments` object (readOnlyHint / `readOnly` -> read-only, else
+                      irreversible); `/mcp` and `proneia mcp` list, add, remove, enable, disable
 proneia-tui        inline renderer: chain rail, streaming text, approvals, input line,
                       slash commands, footer, themes; `demo` replay mode
 proneia-cli        `proneia` / `pm` binary: clap commands, wiring, run modes
@@ -161,6 +166,8 @@ threshold.
 | `<ws>/AGENTS.md`, else `<ws>/CLAUDE.md` | project instructions in the system prompt (40 KB cap with the user file; `agent.project_instructions = false` turns both off) |
 | `~/.proneia/skills/<name>/SKILL.md` | user skills, offered in every project |
 | `<ws>/.proneia/skills/<name>/SKILL.md`, `<ws>/.claude/skills/<name>/SKILL.md` | project skills (override user skills of the same name); `agent.skills = false` turns skills off |
+| `<ws>/.mcp.json`, `~/.proneia/mcp.json` | MCP connectors (project entries override user ones of the same name) |
+| `<ws>/.proneia/logs/mcp/<name>.log` | stderr of a stdio MCP server |
 | `<ws>/.proneia/notes.md` | one line per surprise; loaded into the stable prefix |
 | `<ws>/.proneia/logs/<chain>-<step>.log` | full step output |
 | `<ws>/.proneia/logs/bg-<name>.log` | output of a background process (`shell` with `background`) |

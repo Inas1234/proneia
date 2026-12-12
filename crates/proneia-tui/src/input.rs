@@ -320,44 +320,84 @@ impl Editor {
     }
 }
 
-/// Wrap `text` into rows of `width` columns, breaking anywhere, and find
-/// the cursor. A cursor at the very end of a full row moves to a new row.
+/// Wrap `text` into rows of `width` columns at word boundaries and find the
+/// cursor. A word that reaches the edge moves whole to the next row (a word
+/// longer than a row is broken), and a space at the edge stays at the end of
+/// its row instead of opening the next one with a blank. A cursor at the
+/// very end of a full row moves to a new row.
 pub fn layout(text: &str, cursor: usize, width: usize) -> (Vec<String>, (usize, usize)) {
+    struct Cell {
+        at: usize,
+        ch: char,
+        w: usize,
+    }
     let width = width.max(1);
-    let mut rows = vec![String::new()];
+    let mut rows: Vec<Vec<Cell>> = vec![Vec::new()];
     let mut col = 0;
-    let mut pos = None;
+    // Byte index, row and column of each newline.
+    let mut breaks: Vec<(usize, usize, usize)> = Vec::new();
     for (i, ch) in text.char_indices() {
         if ch == '\n' {
-            if i == cursor {
-                pos = Some((rows.len() - 1, col));
-            }
-            rows.push(String::new());
+            breaks.push((i, rows.len() - 1, col));
+            rows.push(Vec::new());
             col = 0;
             continue;
         }
         let cw = ch.width().unwrap_or(0);
-        if col + cw > width {
-            rows.push(String::new());
-            col = 0;
+        if col + cw > width && ch != ' ' {
+            // Carry the word being typed to a new row when a space comes
+            // before it on this row; otherwise break the word here.
+            let carry = match rows.last_mut() {
+                Some(row) => match row.iter().rposition(|c| c.ch == ' ') {
+                    Some(p) => row.split_off(p + 1),
+                    None => Vec::new(),
+                },
+                None => Vec::new(),
+            };
+            col = carry.iter().map(|c| c.w).sum();
+            rows.push(carry);
+            if col > 0 && col + cw > width {
+                rows.push(Vec::new());
+                col = 0;
+            }
         }
-        if i == cursor {
-            pos = Some((rows.len() - 1, col));
-        }
-        if let Some(r) = rows.last_mut() {
-            r.push(ch);
+        if let Some(row) = rows.last_mut() {
+            row.push(Cell { at: i, ch, w: cw });
         }
         col += cw;
     }
+    let mut pos = None;
+    let mut out = Vec::with_capacity(rows.len());
+    for (r, row) in rows.iter().enumerate() {
+        let mut c = 0;
+        let mut s = String::new();
+        for cell in row {
+            if cell.at == cursor {
+                pos = Some((r, c.min(width)));
+            }
+            // Spaces hanging past the edge are not drawn.
+            if c + cell.w <= width {
+                s.push(cell.ch);
+            }
+            c += cell.w;
+        }
+        out.push(s);
+    }
+    if pos.is_none() {
+        pos = breaks
+            .iter()
+            .find(|b| b.0 == cursor)
+            .map(|b| (b.1, b.2.min(width)));
+    }
     let pos = pos.unwrap_or_else(|| {
         if col >= width {
-            rows.push(String::new());
-            (rows.len() - 1, 0)
+            out.push(String::new());
+            (out.len() - 1, 0)
         } else {
-            (rows.len() - 1, col)
+            (out.len() - 1, col)
         }
     });
-    (rows, pos)
+    (out, pos)
 }
 
 #[cfg(test)]
@@ -435,6 +475,37 @@ mod tests {
         let (rows, pos) = layout("日本語", 6, 4);
         assert_eq!(rows, vec!["日本", "語"]);
         assert_eq!(pos, (1, 0));
+    }
+
+    #[test]
+    fn layout_wraps_at_word_boundaries() {
+        let (rows, pos) = layout("hello world", 11, 8);
+        assert_eq!(rows, vec!["hello ", "world"]);
+        assert_eq!(pos, (1, 5));
+        // A space at the edge does not open the next row with a blank.
+        let (rows, pos) = layout("abcd efg", 8, 4);
+        assert_eq!(rows, vec!["abcd", "efg"]);
+        assert_eq!(pos, (1, 3));
+        let (_, pos) = layout("abcd efg", 4, 4);
+        assert_eq!(pos, (0, 4));
+        // Right after that space the cursor waits on a fresh row.
+        let (rows, pos) = layout("abcd ", 5, 4);
+        assert_eq!(rows, vec!["abcd", ""]);
+        assert_eq!(pos, (1, 0));
+        // A word longer than a row still breaks.
+        let (rows, pos) = layout("abcdefghij", 10, 4);
+        assert_eq!(rows, vec!["abcd", "efgh", "ij"]);
+        assert_eq!(pos, (2, 2));
+        // Every letter stays, in order, and no row starts with a blank.
+        let text = "the quick brown fox jumps over the lazy dog";
+        let (rows, _) = layout(text, text.len(), 10);
+        assert_eq!(rows.concat().replace(' ', ""), text.replace(' ', ""));
+        assert!(rows.iter().all(|r| !r.starts_with(' ') && r.chars().count() <= 10), "{rows:?}");
+        // Typing one more letter only moves the word being typed.
+        let (before, _) = layout("aaa bbb cc", 0, 10);
+        let (after, _) = layout("aaa bbb ccc", 11, 10);
+        assert_eq!(before, vec!["aaa bbb cc"]);
+        assert_eq!(after, vec!["aaa bbb ", "ccc"]);
     }
 
     #[test]

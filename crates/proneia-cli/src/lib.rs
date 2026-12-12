@@ -103,6 +103,13 @@ enum Cmd {
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// MCP connectors: `mcp` lists them (and tries to connect), `mcp tools <name>`,
+    /// `mcp add [-g] <name> <command> [args...]`, `mcp add [-g] <name> --url <url>`,
+    /// `mcp remove|enable|disable <name>`. Saved in `.mcp.json` (or `~/.proneia/mcp.json` with -g).
+    Mcp {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Run a fixed task suite with and without run-ahead and compare calls, tokens and cost.
     Bench {
         /// Comma-separated task names (default: all).
@@ -149,6 +156,7 @@ async fn real_main(cli: Cli) -> Result<()> {
         Some(Cmd::Demo { speed }) => return demo(*speed),
         Some(Cmd::Sessions) => return sessions(&workspace),
         Some(Cmd::Skills { args }) => return skills_cmd(&workspace, args),
+        Some(Cmd::Mcp { args }) => return mcp_cmd(&workspace, args).await,
         Some(Cmd::Config { init }) => return config_cmd(&workspace, *init),
         Some(Cmd::Bench { tasks, only, timeout, max_calls }) => {
             let limits = bench::run::Limits {
@@ -335,6 +343,19 @@ fn skills_cmd(workspace: &Path, args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// `proneia mcp ...`: the `/mcp` command outside a session. Listing connects
+/// to the servers to show their status; edits only touch the files.
+async fn mcp_cmd(workspace: &Path, args: &[String]) -> Result<()> {
+    use proneia_mcp::McpHub;
+    let home = proneia_core::proneia_home();
+    let lists = matches!(args.first().map(String::as_str), None | Some("list" | "ls" | "status" | "tools"));
+    let hub = if lists { McpHub::connect(home, workspace).await } else { McpHub::offline(home, workspace) };
+    let out = hub.command_words(args).await;
+    hub.shutdown().await;
+    println!("{}", out?);
+    Ok(())
+}
+
 /// The skills (`skill` step, prompt list, `/skills`), unless
 /// `[agent] skills = false` or a plugin already provides a `skill` tool.
 fn skills_extension(settings: &Settings, workspace: &Path, plugins: &[Arc<dyn Extension>]) -> Option<Arc<dyn Extension>> {
@@ -466,9 +487,16 @@ async fn session(cli: Cli, workspace: PathBuf) -> Result<()> {
     resolve_model(&mut settings, &cli).await;
     let config = settings.config.clone();
 
-    let host = PluginHost::from_config(&config, &workspace).await;
+    // Plugins and MCP servers start side by side.
+    let (host, mcp) = tokio::join!(
+        PluginHost::from_config(&config, &workspace),
+        proneia_mcp::McpHub::connect(proneia_core::proneia_home(), &workspace)
+    );
+    let mcp = Arc::new(mcp);
+    let mut extensions = host.extensions();
+    extensions.push(mcp.clone() as Arc<dyn Extension>);
     let mode = ModeCell::new(config.safety.mode);
-    let mut parts = build_parts(&settings, &workspace, host.extensions(), mode.clone())?;
+    let mut parts = build_parts(&settings, &workspace, extensions, mode.clone())?;
     parts.last_task = session_info::last_task(&workspace);
 
     let cancel = Cancel::new();
@@ -522,6 +550,14 @@ async fn session(cli: Cli, workspace: PathBuf) -> Result<()> {
     for (name, why) in host.failed() {
         tui.notice(NoticeLevel::Warn, &format!("plugin {name} failed to start: {why}"));
     }
+    for p in mcp.problems() {
+        tui.notice(NoticeLevel::Warn, &format!("{p} (/mcp to manage connectors)"));
+    }
+    let up = mcp.connected();
+    if !up.is_empty() {
+        let tools = mcp.tool_list().len();
+        tui.notice(NoticeLevel::Info, &format!("MCP connected: {} ({tools} tools). /mcp lists them.", up.join(", ")));
+    }
     if let Some(e) = not_ready {
         tui.notice(
             NoticeLevel::Warn,
@@ -545,6 +581,7 @@ async fn session(cli: Cli, workspace: PathBuf) -> Result<()> {
         tracing::warn!("ending session: {e:#}");
     }
     host.shutdown().await;
+    mcp.shutdown().await;
     tui.shutdown();
     result
 }
@@ -1094,7 +1131,13 @@ fn extension_commands(exts: &[Arc<dyn Extension>]) -> Vec<CommandSpec> {
     exts.iter()
         .flat_map(|e| {
             let owner = e.name().to_string();
-            e.commands().into_iter().map(move |c| CommandSpec::new(&c, "", &format!("from {owner}")))
+            e.commands().into_iter().map(move |c| {
+                if owner == "mcp" && c == proneia_mcp::COMMAND {
+                    CommandSpec::new(&c, "[add|remove|tools|...]", "List and manage MCP connectors")
+                } else {
+                    CommandSpec::new(&c, "", &format!("from {owner}"))
+                }
+            })
         })
         .collect()
 }
@@ -1202,6 +1245,8 @@ async fn status(cli: &Cli, workspace: &Path) -> Result<()> {
         session_info::instructions_status(&s, proneia_core::proneia_home().as_deref(), workspace)
     );
     println!("plugins     {}", s.config.plugins.iter().filter(|p| p.enabled).map(|p| p.name.as_str()).collect::<Vec<_>>().join(", "));
+    let mcp = proneia_mcp::McpHub::offline(proneia_core::proneia_home(), workspace);
+    println!("mcp         {} (`proneia mcp` checks them)", mcp.configured().join(", "));
     Ok(())
 }
 
@@ -1270,6 +1315,9 @@ mode = "ask-irreversible"   # ask-mutating | ask-irreversible | autonomous
 
 [ui]
 theme = "starlight"         # starlight | ember | ash | mono | path/to/theme.toml
+
+# MCP connectors live in .mcp.json (this project) or ~/.proneia/mcp.json:
+#   proneia mcp add fs npx -y @modelcontextprotocol/server-filesystem .
 
 # [[plugins]]
 # name = "guard"
