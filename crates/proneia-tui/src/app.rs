@@ -2357,11 +2357,10 @@ impl App {
             }
             let since = self.busy_since.unwrap_or(c.started);
             l.add(format!("   {}", elapsed(since)), t.style(Role::Muted));
-        } else if let Some(since) = self.busy_since {
+        } else {
+            let since = self.busy_since?;
             l.add("working", t.style(Role::Text).bold());
             l.add(format!("   {}", elapsed(since)), t.style(Role::Muted));
-        } else {
-            return None;
         }
         if self.is_busy() {
             let hint = "esc to interrupt";
