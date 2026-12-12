@@ -1,18 +1,24 @@
-# Proneia
+<p align="center">
+  <img src="assets/icon.svg" width="120" alt="The Proneia icon: a gold triangle running ahead of a trail of chain steps">
+</p>
+
+<h1 align="center">Proneia</h1>
+
+<p align="center">
+  <a href="https://github.com/Inas1234/proneia/actions/workflows/ci.yml"><img src="https://github.com/Inas1234/proneia/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/Inas1234/proneia/releases/latest"><img src="https://img.shields.io/github/v/release/Inas1234/proneia?color=C6A25F" alt="Latest release"></a>
+  <img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-8EB8E5" alt="License: MIT OR Apache-2.0">
+</p>
 
 **A run-ahead coding agent.** The model writes a short chain of actions and
 says what each one should produce. Proneia checks those predictions in
 plain code and calls the model again only when one is wrong.
 
-```
-  ▸ c3  Refresh expired tokens and exempt refresh from rate limiting
-    ✓ s1 edit  src/auth/session.py  1 match               ⟲   38ms
-    ✓ s2 edit  src/auth/tokens.py   1 match               ⟲   38ms
-    ✓ s3 edit  src/api/limits.py    1 match, ≤2 lines     ⟲   38ms
-    ✓ s4 shell pytest -q            exit 0, no "FAILED"       6.4s
-    ✓ s5 shell ruff check src       exit 0                    0.6s
-    5/5 as expected · 4 turns saved · 8.0s
-```
+<p align="center">
+  <img src="assets/demo.gif" alt="Proneia fixing a bug: a clean investigation chain, a fix whose full test run surprises and is rolled back, then a corrected chain that runs clean" width="900">
+  <br>
+  <sub><code>proneia demo</code>: a scripted replay through the real UI. No model is called and no files change.</sub>
+</p>
 
 Most agents call the model after every tool action, even when the action only
 confirms what the model already expected: the edit applied, the test passed.
@@ -84,6 +90,25 @@ Proneia falls back to one step per call, the same as a classic agent.
   supported alternative.
 
 ## In the session
+
+<table>
+  <tr>
+    <td width="50%"><img src="assets/screenshots/welcome.png" alt="The welcome card: model, working directory, how to read the rail, and the last session in this repo"></td>
+    <td width="50%"><img src="assets/screenshots/chain.png" alt="Two chains on the rail: a clean investigation, then a fix with line-numbered diffs while the full test suite streams"></td>
+  </tr>
+  <tr>
+    <td><b>Start.</b> The welcome card shows the model, the repo and how to read the rail.</td>
+    <td><b>Run ahead.</b> Each step shows its prediction. Steps turn gold as their checks pass.</td>
+  </tr>
+  <tr>
+    <td><img src="assets/screenshots/surprise.png" alt="A surprise: the full test run fails, the atomic chain is rolled back, a note is saved, and a corrected chain is planned"></td>
+    <td><img src="assets/screenshots/done.png" alt="The corrected chain runs clean and the Done card shows 4 model calls instead of 13"></td>
+  </tr>
+  <tr>
+    <td><b>Surprise.</b> Expected vs got, the edits rolled back, a note saved, a new plan.</td>
+    <td><b>Done.</b> 4 model calls instead of 13 for the whole fix.</td>
+  </tr>
+</table>
 
 - **Chain rail**: the whole plan appears at once, with each step's prediction.
   Steps tick off as their checks pass. A surprise flares with expected vs got,
