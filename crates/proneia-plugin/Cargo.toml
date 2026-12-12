@@ -4,6 +4,8 @@ description = "Out-of-process plugins over JSON-RPC 2.0 on stdio, in any languag
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 proneia-protocol.workspace = true

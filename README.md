@@ -26,8 +26,28 @@ what was expected and what happened. The design is in [docs/spec.md](docs/spec.m
 
 ## Quick start
 
+Install `proneia` and its short alias `pm`:
+
 ```sh
-cargo install --path crates/proneia-cli   # installs `proneia` and the short alias `pm`
+# macOS and Linux
+curl -LsSf https://github.com/Inas1234/proneia/releases/latest/download/proneia-cli-installer.sh | sh
+```
+
+```powershell
+# Windows
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/Inas1234/proneia/releases/latest/download/proneia-cli-installer.ps1 | iex"
+```
+
+Prebuilt archives for each platform are on the
+[releases page](https://github.com/Inas1234/proneia/releases). To build from
+source instead, use Rust 1.89 or newer:
+`cargo install --git https://github.com/Inas1234/proneia proneia-cli`.
+
+Proneia needs `git` on your PATH for checkpoints. The `claude-code` models need
+the [Claude Code](https://claude.com/claude-code) CLI, and `screenshot` steps
+need Chrome or Chromium.
+
+```sh
 proneia demo                              # watch a scripted run; no model, no changes
 proneia login                             # Claude subscription or API keys
 proneia                                   # interactive session in the current directory
@@ -39,6 +59,7 @@ proneia -p "make the failing test pass"   # one task, then exit
 | Spec | What it uses |
 | --- | --- |
 | `claude-code:opus` (default), `claude-code:sonnet`, … | Your **Claude Pro/Max subscription**, through your own signed-in [Claude Code](https://claude.com/claude-code) CLI (`claude -p`) |
+| `claude-oauth:<model>` | Your Claude subscription called directly; unofficial, see below |
 | `anthropic:claude-opus-5-5` | Anthropic API key (`ANTHROPIC_API_KEY` or `proneia login`) |
 | `openai:gpt-5`, `openrouter:<model>` | OpenAI-compatible APIs |
 | `ollama:qwen3:8b`, `vllm:…`, `llamacpp:…`, `lmstudio:…`, `sglang:…` | Local OpenAI-compatible servers |
@@ -50,11 +71,17 @@ text with a forgiving parser. Any model that can write JSON can drive it.
 Chain length adapts per model: when a model's predictions fail too often,
 Proneia falls back to one step per call, the same as a classic agent.
 
-**About the Claude subscription:** Anthropic's terms let a consumer Claude
-plan be used only by Claude Code and Claude.ai. Proneia therefore never
-handles your Claude login and never impersonates Claude Code. It runs the
-official CLI, which you sign in to yourself with `claude auth login` or
-`proneia login`.
+**About the Claude subscription:** there are two ways to use a Pro/Max plan.
+
+- `claude-code:<model>` (the default) runs the official Claude Code CLI,
+  which you sign in to yourself with `claude auth login`. Proneia never sees
+  your Claude login.
+- `claude-oauth:<model>` (`proneia login claude-oauth`) is unofficial. It signs
+  in with Claude Code's OAuth client and calls the API directly with your
+  subscription tokens. Anthropic's terms let a consumer plan be used only by
+  Claude Code and Claude.ai, and Anthropic may block or suspend accounts that
+  use it this way. Use it at your own risk; an API key (`anthropic:`) is the
+  supported alternative.
 
 ## In the session
 
@@ -129,3 +156,10 @@ both arms passed and finished on their own.
 | `proneia-cli` | The `proneia` / `pm` binary |
 
 Run the tests with `cargo test --workspace`.
+
+## License
+
+Licensed under either of [Apache License 2.0](LICENSE-APACHE) or
+[MIT](LICENSE-MIT), at your option. Contributions are accepted under the same
+terms. Third-party code is credited in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+Security issues: see [SECURITY.md](SECURITY.md).

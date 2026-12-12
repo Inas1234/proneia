@@ -6,8 +6,8 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/proneia-agent/proneia"
-rust-version = "1.85"
+repository = "https://github.com/Inas1234/proneia"
+rust-version = "1.89"
 
 [workspace.dependencies]
 # internal
@@ -53,3 +53,8 @@ uuid = { version = "1", features = ["v4"] }
 lto = "thin"
 codegen-units = 1
 strip = true
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"

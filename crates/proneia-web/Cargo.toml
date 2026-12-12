@@ -4,6 +4,8 @@ description = "Built-in web steps: `fetch` (a URL as readable markdown) and `sea
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 proneia-protocol.workspace = true

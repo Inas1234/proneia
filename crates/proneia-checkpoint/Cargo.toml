@@ -4,6 +4,8 @@ description = "Workspace checkpoints via hidden git refs, with a swappable backe
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 proneia-protocol.workspace = true

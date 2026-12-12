@@ -4,6 +4,8 @@ description = "Proneia: a run-ahead coding agent. The model states what it expec
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 proneia-protocol.workspace = true

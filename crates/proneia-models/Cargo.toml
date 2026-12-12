@@ -4,6 +4,8 @@ description = "Model adapters: Claude (API key and subscription via Claude Code)
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 proneia-protocol.workspace = true

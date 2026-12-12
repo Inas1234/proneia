@@ -4,6 +4,8 @@ description = "The run-ahead agent loop: context, adaptive chain length, masking
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 proneia-protocol.workspace = true
