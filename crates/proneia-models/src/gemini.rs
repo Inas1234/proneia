@@ -61,7 +61,7 @@ pub fn default_context_window(model: &str) -> u32 {
 }
 
 /// `gemini-2.5-flash` -> 2.5, `gemini-3-pro-preview` -> 3.0.
-fn version(model: &str) -> Option<f32> {
+pub(crate) fn version(model: &str) -> Option<f32> {
     let rest = model.strip_prefix("gemini-")?;
     let v: String = rest
         .chars()
@@ -93,6 +93,7 @@ pub struct GeminiAdapter {
     calls: Mutex<HashMap<String, CallMeta>>,
     /// Send images; `ProviderConfig.images`, default yes.
     images: bool,
+    thinking: proneia_protocol::config::ThinkingEffort,
 }
 
 impl GeminiAdapter {
@@ -125,6 +126,7 @@ impl GeminiAdapter {
             client: http::client()?,
             calls: Mutex::new(HashMap::new()),
             images: cfg.images.unwrap_or(true),
+            thinking: cfg.thinking.unwrap_or_default(),
             model,
         })
     }
@@ -183,7 +185,16 @@ impl GeminiAdapter {
             Tier::Text => {}
         }
         if self.supports_thinking() {
-            gen_cfg["thinkingConfig"] = json!({"includeThoughts": true});
+            use proneia_protocol::config::ThinkingEffort;
+            let mut tc = json!({"includeThoughts": true});
+            let e = crate::thinking::thinking_options("gemini", &self.model).resolve(self.thinking);
+            if e != ThinkingEffort::Auto {
+                match crate::thinking::gemini_budget(&self.model, e) {
+                    Some(b) => tc["thinkingBudget"] = json!(b),
+                    None => tc["thinkingLevel"] = json!(e.label()),
+                }
+            }
+            gen_cfg["thinkingConfig"] = tc;
         }
         body["generationConfig"] = gen_cfg;
         body

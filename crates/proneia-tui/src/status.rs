@@ -194,6 +194,40 @@ pub fn status_row_2(
     ctx_pct: Option<u32>,
     started: bool,
 ) -> Line {
+    status_row_2_with(t, w, stats, cap, ctx_pct, &[], started)
+}
+
+/// `5h 12%`, or `5h 80% (2h left)` once three quarters are used.
+fn limit_label(t: &Theme, l: &proneia_protocol::UsageLimit, now: i64) -> Line {
+    let used = l.used_pct.round().max(0.0) as u32;
+    let role = if used >= 90 { Role::Surprise } else { Role::Text };
+    let mut line = muted(t, format!("{} ", l.label)).push(format!("{used}%"), t.style(role));
+    if used >= 75
+        && let Some(at) = l.resets_at.filter(|at| *at > now)
+    {
+        let s = at - now;
+        let left = if s >= 86_400 {
+            format!("{}d", s / 86_400)
+        } else if s >= 3_600 {
+            format!("{}h", s / 3_600)
+        } else {
+            format!("{}m", (s / 60).max(1))
+        };
+        line.add(format!(" ({left} left)"), t.style(Role::Muted));
+    }
+    line
+}
+
+/// [`status_row_2`] with the provider's usage limits after `ctx`.
+pub fn status_row_2_with(
+    t: &Theme,
+    w: usize,
+    stats: &SessionStats,
+    cap: u32,
+    ctx_pct: Option<u32>,
+    limits: &[proneia_protocol::UsageLimit],
+    started: bool,
+) -> Line {
     let text = |s: String| Line::styled(s, t.style(Role::Text));
     let shortcuts = Seg::new(3, "", muted(t, "? ").push("shortcuts", t.style(Role::Text)));
     if !started {
@@ -206,7 +240,7 @@ pub fn status_row_2(
         };
         let left = vec![
             key(1, "enter", "send"),
-            key(4, "alt+enter", "new line"),
+            key(4, "shift+enter", "new line"),
             key(2, "/", "commands"),
         ];
         return compose(t, w, left, Some(shortcuts));
@@ -258,6 +292,12 @@ pub fn status_row_2(
             "   ",
             muted(t, "ctx ").push(format!("{p}%"), t.style(Role::Text)),
         ));
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    for l in limits {
+        left.push(Seg::new(4, "   ", limit_label(t, l, now)));
     }
     let tokens = s.input_tokens + s.cached_input_tokens + s.output_tokens;
     if tokens > 0 {
@@ -496,7 +536,7 @@ mod tests {
         let s = SessionStats::default();
         let row = status_row_2(&t, 99, &s, 6, None, false).plain_text();
         assert!(
-            row.starts_with("  enter send   alt+enter new line   / commands   "),
+            row.starts_with("  enter send   shift+enter new line   / commands   "),
             "{row}"
         );
         assert!(row.ends_with("? shortcuts"), "{row}");

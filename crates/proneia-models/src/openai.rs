@@ -121,6 +121,7 @@ pub struct OpenAiAdapter {
     client: reqwest::Client,
     /// Send images; `ProviderConfig.images`, default yes.
     images: bool,
+    thinking: proneia_protocol::config::ThinkingEffort,
 }
 
 impl OpenAiAdapter {
@@ -161,6 +162,7 @@ impl OpenAiAdapter {
             prices: Prices::from_cfg(cfg),
             client: http::client()?,
             images: cfg.images.unwrap_or(true),
+            thinking: cfg.thinking.unwrap_or_default(),
         })
     }
 
@@ -193,6 +195,15 @@ impl OpenAiAdapter {
             "max_tokens"
         };
         body[max_key] = json!(req.max_output_tokens);
+        // Only for models known to take it, and only a level they take.
+        {
+            use proneia_protocol::config::ThinkingEffort;
+            match crate::thinking::thinking_options("openai", &self.model).resolve(self.thinking) {
+                ThinkingEffort::Auto => {}
+                ThinkingEffort::Off => body["reasoning_effort"] = json!("none"),
+                e => body["reasoning_effort"] = json!(e.label()),
+            }
+        }
         match tier {
             Tier::Tool => {
                 body["tools"] = json!([{
@@ -284,6 +295,10 @@ impl OpenAiAdapter {
                 retry,
                 &text,
             )));
+        }
+        let limits = crate::limits::from_headers(resp.headers());
+        if !limits.is_empty() {
+            sink.usage_limits(&limits);
         }
         let is_sse = resp
             .headers()

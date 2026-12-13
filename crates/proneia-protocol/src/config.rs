@@ -88,22 +88,33 @@ pub enum ThinkingEffort {
     /// Let the model decide — adaptive thinking where the model supports it.
     #[default]
     Auto,
-    /// No extended thinking.
+    /// No extended thinking (OpenAI calls it `none`).
     Off,
+    /// The least thinking short of off (OpenAI and Gemini `minimal`).
+    Minimal,
     Low,
     Medium,
     High,
+    /// Beyond high (Claude and OpenAI `xhigh`).
+    #[serde(rename = "xhigh")]
+    XHigh,
+    /// As much as the model can (`max`).
+    Max,
 }
 
 impl ThinkingEffort {
-    /// Parse a user-typed level (`off`, `low`, `medium`/`med`, `high`, `auto`).
+    /// Parse a user-typed level (`off`/`none`, `minimal`, `low`, `medium`/`med`,
+    /// `high`, `xhigh`, `max`, `auto`/`default`).
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "auto" | "adaptive" | "default" => Some(Self::Auto),
             "off" | "none" | "0" => Some(Self::Off),
-            "low" | "min" => Some(Self::Low),
+            "minimal" | "min" => Some(Self::Minimal),
+            "low" => Some(Self::Low),
             "medium" | "med" | "mid" => Some(Self::Medium),
-            "high" | "max" => Some(Self::High),
+            "high" => Some(Self::High),
+            "xhigh" | "x-high" | "extra-high" | "extra" => Some(Self::XHigh),
+            "max" | "maximum" => Some(Self::Max),
             _ => None,
         }
     }
@@ -112,9 +123,12 @@ impl ThinkingEffort {
         match self {
             Self::Auto => "auto",
             Self::Off => "off",
+            Self::Minimal => "minimal",
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
+            Self::XHigh => "xhigh",
+            Self::Max => "max",
         }
     }
 }

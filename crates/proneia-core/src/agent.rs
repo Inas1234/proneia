@@ -1549,6 +1549,9 @@ impl StreamSink for StepStream<'_, '_> {
     fn thinking_delta(&self, text: &str) {
         self.events.thinking_delta(text)
     }
+    fn usage_limits(&self, limits: &[proneia_protocol::UsageLimit]) {
+        self.events.usage_limits(limits)
+    }
     fn tool_input_delta(&self, partial_json: &str) {
         if !self.enabled {
             return;
@@ -1814,6 +1817,9 @@ impl StreamSink for StreamEvents<'_, '_> {
         self.0.emit(Event::ModelThinkingDelta {
             text: text.to_string(),
         });
+    }
+    fn usage_limits(&self, limits: &[proneia_protocol::UsageLimit]) {
+        self.0.emit(Event::UsageLimits { limits: limits.to_vec() });
     }
 }
 

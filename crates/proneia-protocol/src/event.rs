@@ -27,6 +27,9 @@ pub enum Event {
     ModelTextDelta { text: String },
     ModelThinkingDelta { text: String },
     TurnFinished { turn: u32, usage: Usage, latency_ms: u64 },
+    /// Usage limits the provider reported during a model call (subscription
+    /// windows, rate limits). Each replaces the one with its label.
+    UsageLimits { limits: Vec<crate::model::UsageLimit> },
     /// The model answered in prose with no chain (a question or explanation).
     AssistantText { text: String },
     /// The whole chain, as it will be run. When steps stream in while the

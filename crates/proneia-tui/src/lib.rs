@@ -189,6 +189,7 @@ pub(crate) enum Msg {
     SetSessionInfo(Box<SessionInfo>),
     SetCap(u32),
     SetShowThinking(bool),
+    NewSession,
     SetCommands(Vec<CommandSpec>),
     Welcome,
     DemoType(char),
@@ -247,6 +248,15 @@ impl Tui {
         if interactive {
             terminal::enable_raw_mode()?;
             let _ = crossterm::execute!(std::io::stdout(), cevent::EnableBracketedPaste);
+            // Shift+Enter (new line) only differs from Enter where the terminal
+            // reports modifiers: Windows consoles always do; elsewhere ask for
+            // the kitty keyboard protocol where it is supported.
+            if !cfg!(windows) && matches!(terminal::supports_keyboard_enhancement(), Ok(true)) {
+                let _ = crossterm::execute!(
+                    std::io::stdout(),
+                    cevent::PushKeyboardEnhancementFlags(cevent::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+                );
+            }
             install_panic_hook();
         }
 
@@ -420,6 +430,11 @@ impl Tui {
         self.send(Msg::SetShowThinking(on));
     }
 
+    /// A new session began (`/new`): the ledger and context reading start over.
+    pub fn new_session(&self) {
+        self.send(Msg::NewSession);
+    }
+
     /// Update the chain cap shown in the status rows (after `/cap`).
     pub fn set_cap(&self, cap: u32) {
         self.send(Msg::SetCap(cap));
@@ -499,6 +514,9 @@ impl Inner {
                 cevent::DisableBracketedPaste,
                 crossterm::cursor::Show
             );
+            if !cfg!(windows) {
+                let _ = crossterm::execute!(std::io::stdout(), cevent::PopKeyboardEnhancementFlags);
+            }
             let _ = terminal::disable_raw_mode();
         }
     }
@@ -637,6 +655,7 @@ fn render_loop(
                 Msg::SetSessionInfo(info) => app.set_session_info(*info),
                 Msg::SetCap(c) => app.set_cap(c),
                 Msg::SetShowThinking(on) => app.set_show_thinking(on),
+                Msg::NewSession => app.new_session(),
                 Msg::SetCommands(c) => app.set_extensions(c),
                 Msg::Welcome => app.welcome(),
                 Msg::DemoType(c) => app.demo_type(c),
@@ -743,6 +762,9 @@ fn stdin_loop(tx: Sender<Msg>) {
 fn install_panic_hook() {
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        if !cfg!(windows) {
+            let _ = crossterm::execute!(std::io::stdout(), cevent::PopKeyboardEnhancementFlags);
+        }
         let _ = terminal::disable_raw_mode();
         let _ = crossterm::execute!(
             std::io::stdout(),

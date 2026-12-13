@@ -12,9 +12,11 @@ pub mod claude_code;
 pub mod claude_oauth;
 pub mod display;
 pub mod gemini;
+mod limits;
 pub mod openai;
 pub mod parse;
 pub mod registry;
+pub mod thinking;
 
 pub use display::{display_name, route_label};
 pub use registry::build_adapter;

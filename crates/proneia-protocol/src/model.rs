@@ -133,6 +133,19 @@ pub struct Usage {
     pub cost_usd: Option<f64>,
 }
 
+/// A usage limit the provider reported with a reply: a subscription window
+/// (`5h`, `week`) or a per-minute API rate limit (`rpm`, `tpm`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UsageLimit {
+    /// Short name for the status row: `5h`, `week`, `rpm`, `tpm`.
+    pub label: String,
+    /// Share used, in percent (can pass 100 on overage).
+    pub used_pct: f32,
+    /// When it resets, in unix seconds, if the provider says.
+    #[serde(default)]
+    pub resets_at: Option<i64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelResponse {
     pub output: ModelOutput,
@@ -178,6 +191,9 @@ pub trait StreamSink: Send + Sync {
     /// order. Concatenated, they are the tool input's JSON text. Adapters
     /// that cannot stream tool input never call it.
     fn tool_input_delta(&self, _partial_json: &str) {}
+    /// Usage limits the provider reported (headers, CLI events). Adapters
+    /// whose provider reports none never call it.
+    fn usage_limits(&self, _limits: &[UsageLimit]) {}
 }
 
 /// A no-op sink.

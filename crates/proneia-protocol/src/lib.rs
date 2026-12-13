@@ -25,7 +25,7 @@ pub use expect::{Expect, FileExists, Observation, PredicateResult, StrOrList, Te
 pub use extension::{Extension, HookDecision, PredicateSpec, ToolOutput, ToolSpec};
 pub use model::{
     Image, Message, MessageContent, ModelAdapter, ModelError, ModelOutput, ModelRequest, ModelResponse,
-    NullSink, Role, StreamSink, Tier, Usage,
+    NullSink, Role, StreamSink, Tier, Usage, UsageLimit,
 };
 pub use report::{ChainOutcome, ChainReport, StepOutput, StepReport, StepStatus};
 pub use runner::{

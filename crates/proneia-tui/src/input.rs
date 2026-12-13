@@ -52,6 +52,14 @@ impl Editor {
         self.cursor = self.text.len();
     }
 
+    /// Replace the text from byte `start` up to the cursor with `s`, leaving
+    /// the cursor after it (accepting a completion mid-message).
+    pub fn replace_before_cursor(&mut self, start: usize, s: &str) {
+        let start = start.min(self.cursor);
+        self.text.replace_range(start..self.cursor, s);
+        self.cursor = start + s.len();
+    }
+
     pub fn clear(&mut self) {
         self.text.clear();
         self.cursor = 0;

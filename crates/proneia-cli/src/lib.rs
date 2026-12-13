@@ -218,6 +218,21 @@ fn last_model_file(home: Option<&Path>) -> Option<PathBuf> {
     home.map(|h| h.join("last_model"))
 }
 
+/// The level last chosen with `/think`, kept in `~/.proneia/last_thinking`.
+fn read_last_thinking(home: Option<&Path>) -> Option<proneia_protocol::config::ThinkingEffort> {
+    let text = std::fs::read_to_string(home?.join("last_thinking")).ok()?;
+    proneia_protocol::config::ThinkingEffort::parse(&text)
+}
+
+fn save_last_thinking(home: Option<&Path>, e: proneia_protocol::config::ThinkingEffort) {
+    let Some(home) = home else { return };
+    let _ = std::fs::create_dir_all(home);
+    let file = home.join("last_thinking");
+    if let Err(e) = std::fs::write(&file, format!("{}\n", e.label())) {
+        tracing::warn!("saving the thinking level to {}: {e}", file.display());
+    }
+}
+
 fn read_last_model(home: Option<&Path>) -> Option<String> {
     let text = std::fs::read_to_string(last_model_file(home)?).ok()?;
     Some(text.trim().to_string()).filter(|s| s.contains(':'))
@@ -287,6 +302,8 @@ struct Parts {
     /// The `screenshot` step; `None` when `[browser] screenshot = false` or
     /// a plugin already provides a `screenshot` tool.
     screenshot: Option<Arc<ScreenshotTool>>,
+    /// The skills; each is also a slash command (`/name [task]`).
+    skills: Option<Arc<proneia_core::SkillsExtension>>,
     /// Side model calls (generation), folded into the agent's stats.
     meter: Arc<UsageMeter>,
     /// The last task finished in this workspace before the session began,
@@ -358,12 +375,84 @@ async fn mcp_cmd(workspace: &Path, args: &[String]) -> Result<()> {
 
 /// The skills (`skill` step, prompt list, `/skills`), unless
 /// `[agent] skills = false` or a plugin already provides a `skill` tool.
-fn skills_extension(settings: &Settings, workspace: &Path, plugins: &[Arc<dyn Extension>]) -> Option<Arc<dyn Extension>> {
+fn skills_extension(
+    settings: &Settings,
+    workspace: &Path,
+    plugins: &[Arc<dyn Extension>],
+) -> Option<Arc<proneia_core::SkillsExtension>> {
     use proneia_core::skills::TOOL;
     let taken = plugins.iter().any(|e| e.tools().iter().any(|t| t.name == TOOL));
-    (settings.agent.skills && !taken).then(|| {
-        Arc::new(proneia_core::SkillsExtension::new(proneia_core::proneia_home(), workspace)) as Arc<dyn Extension>
-    })
+    (settings.agent.skills && !taken)
+        .then(|| Arc::new(proneia_core::SkillsExtension::new(proneia_core::proneia_home(), workspace)))
+}
+
+/// One slash command per skill, `/name [task]`, offered anywhere in a
+/// message; skipped when a command already has the name.
+fn skill_commands(skills: Option<&proneia_core::SkillsExtension>, taken: &[CommandSpec]) -> Vec<CommandSpec> {
+    let Some(skills) = skills else { return Vec::new() };
+    let builtins = proneia_tui::commands::builtins();
+    skills
+        .skills()
+        .iter()
+        .filter(|s| !builtins.iter().chain(taken).any(|c| c.name == s.name))
+        .map(|s| {
+            let about = if s.description.is_empty() { "(no description)" } else { s.description.as_str() };
+            CommandSpec::new(&s.name, "[task]", &format!("skill: {about}")).inline()
+        })
+        .collect()
+}
+
+/// A skill's instructions, attached to the user's message.
+fn skill_block(name: &str, text: &str) -> String {
+    format!(
+        "The user invoked the `{name}` skill. Its instructions follow, already loaded (no `skill` step needed):\n<skill name=\"{name}\">\n{}\n</skill>",
+        text.trim()
+    )
+}
+
+/// The skills `text` names as `/name` anywhere, once each, in order.
+fn mentioned_skills(text: &str, names: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        let Some(rest) = word.strip_prefix('/') else { continue };
+        let rest = rest.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '"', '\'']);
+        if names.contains(&rest) && !out.iter().any(|o| o == rest) {
+            out.push(rest.to_string());
+        }
+    }
+    out
+}
+
+impl Parts {
+    /// `/name args` for a skill `name`: the request with the skill's
+    /// instructions attached, so the model needn't load them first. `None`
+    /// when `name` is no skill.
+    fn skill_task(&self, name: &str, args: &str) -> Option<String> {
+        let skills = self.skills.as_ref()?;
+        if !skills.skills().iter().any(|s| s.name == name) {
+            return None;
+        }
+        let text = skills.load(name).ok()?;
+        let ask = match args.trim() {
+            "" => format!("Use the `{name}` skill."),
+            a => a.to_string(),
+        };
+        Some(format!("{ask}\n\n{}", skill_block(name, &text)))
+    }
+
+    /// `text` with the instructions of each skill it names as `/name`.
+    fn with_mentioned_skills(&self, text: &str) -> String {
+        let Some(skills) = &self.skills else { return text.to_string() };
+        let names: Vec<&str> = skills.skills().iter().map(|s| s.name.as_str()).collect();
+        let mut out = text.to_string();
+        for name in mentioned_skills(text, &names) {
+            if let Ok(t) = skills.load(&name) {
+                out.push_str("\n\n");
+                out.push_str(&skill_block(&name, &t));
+            }
+        }
+        out
+    }
 }
 
 fn build_parts(
@@ -376,8 +465,9 @@ fn build_parts(
     if let Some(web) = web_extension(&settings.agent.web, &extensions) {
         extensions.push(web);
     }
-    if let Some(skills) = skills_extension(settings, workspace, &extensions) {
-        extensions.push(skills);
+    let skills = skills_extension(settings, workspace, &extensions);
+    if let Some(s) = &skills {
+        extensions.push(s.clone() as Arc<dyn Extension>);
     }
     let checkpoints = Arc::new(GitCheckpoints::new(workspace));
     let meter = Arc::new(UsageMeter::new());
@@ -408,7 +498,7 @@ fn build_parts(
         )?
         .with_mode(mode),
     );
-    Ok(Parts { executor, checkpoints, extensions, generate, screenshot, meter, last_task: None })
+    Ok(Parts { executor, checkpoints, extensions, generate, screenshot, skills, meter, last_task: None })
 }
 
 /// Whether `spec`'s adapter turns a request without a chain schema into a
@@ -485,6 +575,10 @@ fn make_agent(
 async fn session(cli: Cli, workspace: PathBuf) -> Result<()> {
     let mut settings = settings(&cli, &workspace)?;
     resolve_model(&mut settings, &cli).await;
+    // The level last chosen with /think is the default.
+    if let Some(t) = read_last_thinking(proneia_core::proneia_home().as_deref()) {
+        settings.config.thinking = t;
+    }
     let config = settings.config.clone();
 
     // Plugins and MCP servers start side by side.
@@ -506,6 +600,8 @@ async fn session(cli: Cli, workspace: PathBuf) -> Result<()> {
     opts.safety = Some(config.safety.clone());
     opts.mode = Some(mode.clone());
     opts.extension_commands = extension_commands(&parts.extensions);
+    let skill_cmds = skill_commands(parts.skills.as_deref(), &opts.extension_commands);
+    opts.extension_commands.extend(skill_cmds);
     opts.history_file = proneia_core::proneia_home().map(|h| h.join("history"));
     opts.version = Some(env!("CARGO_PKG_VERSION").to_string());
     opts.plain = cli.plain || cli.print;
@@ -624,6 +720,7 @@ async fn drive(
                     tui.error(NO_MODEL_HINT);
                     continue;
                 };
+                let text = parts.with_mentioned_skills(&text);
                 cancel.reset();
                 match a.run(&text, tui, approver, cancel).await {
                     Ok(RunOutcome::Unparseable { error }) => {
@@ -645,6 +742,13 @@ async fn drive(
                 tui.set_session_info(parts.session_info(settings, Some(&*a), workspace));
             }
             UserInput::Command(cmd) => {
+                // `/<skill> [task]` runs as a task with the skill attached.
+                if let UiCommand::Extension { name, args } = &cmd
+                    && let Some(task) = parts.skill_task(name, args)
+                {
+                    pending = Some(task);
+                    continue;
+                }
                 if !command(cmd, agent, tui, settings, parts, workspace).await? {
                     return Ok(());
                 }
@@ -713,6 +817,7 @@ async fn command(
             }
             None => tui.error(NO_MODEL_HINT),
         },
+        UiCommand::New => new_session(agent, tui, settings, parts, workspace).await,
         UiCommand::Undo => match agent.as_mut() {
             Some(a) => match a.undo_last_chain(tui).await {
                 Ok(Some(u)) => tui.notice(
@@ -759,6 +864,30 @@ async fn command(
     Ok(true)
 }
 
+/// `/new`: end the current session and start a fresh one with the same
+/// model and settings. A failure keeps the current session.
+async fn new_session(
+    agent: &mut Option<proneia_core::Agent>,
+    tui: &Tui,
+    settings: &Settings,
+    parts: &Parts,
+    workspace: &Path,
+) {
+    match make_agent(settings, parts, workspace, None) {
+        Ok(a) => {
+            if let Some(mut old) = agent.take() {
+                old.end_session().await.ok();
+            }
+            tui.new_session();
+            sync_agent(tui, &a);
+            *agent = Some(a);
+            tui.set_session_info(parts.session_info(settings, agent.as_ref(), workspace));
+            tui.notice(NoticeLevel::Info, "started a new session");
+        }
+        Err(e) => tui.error(&format!("could not start a new session: {e:#}")),
+    }
+}
+
 /// Build or switch the model from inside the session. Keeps the conversation
 /// when an agent already exists, and creates one when there is none yet.
 async fn set_model(
@@ -790,15 +919,16 @@ async fn set_model(
             tui.set_model(&spec);
             save_last_model(proneia_core::proneia_home().as_deref(), &spec);
             tui.set_session_info(parts.session_info(settings, agent.as_ref(), workspace));
-            tui.notice(NoticeLevel::Info, &format!("using {spec}"));
+            tui.notice(NoticeLevel::Info, &format!("using {spec} · {}", thinking_summary(&spec, &settings.config)));
         }
         Err(e) => tui.error(&format!("could not use {spec}: {e:#}")),
     }
 }
 
-/// `/think`: no argument opens a picker of effort levels plus a display
-/// toggle; `/think <level>` sets the effort; `/think show|hide` toggles the
-/// reasoning display.
+/// `/think`: no argument opens a picker of the levels the current model
+/// takes, under its provider's names, plus a display toggle; `/think <level>`
+/// sets the level; `/think show|hide` toggles the reasoning display. The
+/// level chosen becomes the default for the next session.
 async fn think_command(
     arg: Option<String>,
     agent: &mut Option<proneia_core::Agent>,
@@ -809,6 +939,8 @@ async fn think_command(
 ) {
     use proneia_protocol::config::ThinkingEffort;
 
+    let spec = current_spec(agent.as_ref(), settings);
+    let opts = proneia_models::thinking::thinking_options_for(&spec, &settings.config);
     if let Some(a) = arg {
         let lower = a.trim().to_ascii_lowercase();
         match lower.as_str() {
@@ -817,9 +949,15 @@ async fn think_command(
             _ => {}
         }
         match ThinkingEffort::parse(&lower) {
-            Some(eff) => set_thinking_effort(eff, agent, tui, settings, parts, workspace).await,
+            Some(eff) if opts.takes(eff) => set_thinking_effort(eff, agent, tui, settings, parts, workspace).await,
+            Some(eff) => tui.error(&format!(
+                "{spec} has no thinking level `{}`. It takes {}.",
+                eff.label(),
+                level_names(&opts)
+            )),
             None => tui.error(&format!(
-                "unknown thinking setting `{a}`. Try auto, off, low, medium, high, or show / hide."
+                "unknown thinking setting `{a}`. {spec} takes {}, or show / hide.",
+                level_names(&opts)
             )),
         }
         return;
@@ -827,41 +965,72 @@ async fn think_command(
 
     // Picker: effort levels, then a row that toggles the display.
     let shown = settings.config.ui.show_thinking;
-    let items = think_pick_items(settings.config.thinking, shown);
-    let Some(i) = tui.pick("Thinking", items).await else {
+    let (items, efforts) = think_pick_items(&opts, settings.config.thinking, shown);
+    let Some(i) = tui.pick(&format!("Thinking: {}", opts.param), items).await else {
         return;
     };
-    match THINK_EFFORTS.get(i) {
+    match efforts.get(i) {
         Some(&eff) => set_thinking_effort(eff, agent, tui, settings, parts, workspace).await,
         None => set_thinking_display(!shown, tui, settings),
     }
 }
 
-/// Effort levels in the `/think` picker, in order.
-const THINK_EFFORTS: [proneia_protocol::config::ThinkingEffort; 5] = {
-    use proneia_protocol::config::ThinkingEffort::*;
-    [Auto, High, Medium, Low, Off]
-};
+fn current_spec(agent: Option<&proneia_core::Agent>, settings: &Settings) -> String {
+    agent.map(|a| a.config().model.clone()).unwrap_or_else(|| settings.config.model.clone())
+}
 
-/// Rows of the `/think` picker: one per effort level (its description in a
-/// column, plus `current` on the active one), then the display toggle.
-fn think_pick_items(cur: proneia_protocol::config::ThinkingEffort, shown: bool) -> Vec<PickItem> {
+/// `default, none, low, medium, high` for a message: names `/think` takes.
+fn level_names(o: &proneia_models::thinking::ThinkingOptions) -> String {
+    use proneia_protocol::config::ThinkingEffort;
+    std::iter::once("default".to_string())
+        .chain(o.levels.iter().map(|(e, n)| {
+            if ThinkingEffort::parse(n) == Some(*e) { n.clone() } else { e.label().to_string() }
+        }))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// `effort: high`, `reasoning effort: default (medium)`, or
+/// `thinking: set by the model`.
+fn thinking_summary(spec: &str, config: &proneia_protocol::Config) -> String {
+    let o = proneia_models::thinking::thinking_options_for(spec, config);
+    if !o.configurable() {
+        return format!("thinking: {}", o.default);
+    }
+    format!("{}: {}", o.param, o.name(o.resolve(config.thinking)))
+}
+
+/// Rows of the `/think` picker: `default (<what the model does>)`, then the
+/// model's levels deepest first under its provider's names (a description
+/// in a column, plus `current` on the active one), then the display toggle.
+/// Also returns the level of each row before the toggle.
+fn think_pick_items(
+    o: &proneia_models::thinking::ThinkingOptions,
+    cur: proneia_protocol::config::ThinkingEffort,
+    shown: bool,
+) -> (Vec<PickItem>, Vec<proneia_protocol::config::ThinkingEffort>) {
     use proneia_protocol::config::ThinkingEffort;
     let descr = |e: ThinkingEffort| match e {
-        ThinkingEffort::Auto => "model decides (adaptive)",
-        ThinkingEffort::High => "deepest reasoning",
+        ThinkingEffort::Auto => "the model's own default",
+        ThinkingEffort::Max => "deepest, no limit",
+        ThinkingEffort::XHigh => "deeper, for long runs",
+        ThinkingEffort::High => "deep reasoning",
         ThinkingEffort::Medium => "balanced",
         ThinkingEffort::Low => "quick reasoning",
+        ThinkingEffort::Minimal => "barely thinks",
         ThinkingEffort::Off => "no extended thinking",
     };
-    let mut items: Vec<PickItem> = THINK_EFFORTS
+    let cur = o.resolve(cur);
+    let efforts: Vec<ThinkingEffort> =
+        std::iter::once(ThinkingEffort::Auto).chain(o.levels.iter().rev().map(|(e, _)| *e)).collect();
+    let mut items: Vec<PickItem> = efforts
         .iter()
         .map(|&e| {
             let mut columns = vec![descr(e).to_string()];
             if e == cur {
                 columns.push("current".into());
             }
-            PickItem { label: format!("effort: {}", e.label()), hint: String::new(), columns }
+            PickItem { label: o.name(e), hint: String::new(), columns }
         })
         .collect();
     items.push(PickItem {
@@ -869,7 +1038,7 @@ fn think_pick_items(cur: proneia_protocol::config::ThinkingEffort, shown: bool) 
         hint: String::new(),
         columns: vec![if shown { "shown, choose to hide" } else { "hidden, choose to show" }.into()],
     });
-    items
+    (items, efforts)
 }
 
 fn set_thinking_display(on: bool, tui: &Tui, settings: &mut Settings) {
@@ -910,7 +1079,9 @@ async fn set_thinking_effort(
             }
         }
     }
-    tui.notice(NoticeLevel::Info, &format!("thinking effort: {}", eff.label()));
+    save_last_thinking(proneia_core::proneia_home().as_deref(), eff);
+    let spec = current_spec(agent.as_ref(), settings);
+    tui.notice(NoticeLevel::Info, &thinking_summary(&spec, &settings.config));
 }
 
 fn provider_of(spec: &str) -> &str {
@@ -1415,15 +1586,39 @@ mod tests {
     }
 
     #[test]
-    fn think_picker_marks_the_current_effort_in_its_own_column() {
+    fn think_picker_lists_the_models_own_levels_and_marks_the_current() {
         use proneia_protocol::config::ThinkingEffort;
-        let items = think_pick_items(ThinkingEffort::Medium, false);
-        assert_eq!(items.len(), THINK_EFFORTS.len() + 1);
-        let medium = items.iter().find(|i| i.label == "effort: medium").unwrap();
+        let opts = proneia_models::thinking::thinking_options("openai", "gpt-5.5");
+        let (items, efforts) = think_pick_items(&opts, ThinkingEffort::Medium, false);
+        assert_eq!(items.len(), efforts.len() + 1);
+        assert_eq!(items[0].label, "default (medium)");
+        let medium = items.iter().find(|i| i.label == "medium").unwrap();
         assert_eq!(medium.columns, vec!["balanced".to_string(), "current".to_string()]);
-        let high = items.iter().find(|i| i.label == "effort: high").unwrap();
-        assert_eq!(high.columns, vec!["deepest reasoning".to_string()]);
+        assert!(items.iter().any(|i| i.label == "none") && items.iter().any(|i| i.label == "minimal"));
         assert_eq!(items.last().unwrap().columns, vec!["hidden, choose to show".to_string()]);
+        // A level the model lacks marks the nearest one it has.
+        let claude = proneia_models::thinking::thinking_options("claude-code", "opus");
+        let (items, _) = think_pick_items(&claude, ThinkingEffort::Off, false);
+        let low = items.iter().find(|i| i.label == "low").unwrap();
+        assert_eq!(low.columns.last().unwrap(), "current");
+        assert_eq!(level_names(&opts), "default, none, minimal, low, medium, high, xhigh");
+        let c = proneia_protocol::Config::default();
+        assert_eq!(thinking_summary("claude-code:opus", &c), "effort: default (medium)");
+    }
+
+    #[test]
+    fn last_thinking_round_trips_and_skills_are_found_mid_message() {
+        use proneia_protocol::config::ThinkingEffort;
+        let home = tempfile::tempdir().unwrap();
+        assert_eq!(read_last_thinking(Some(home.path())), None);
+        save_last_thinking(Some(home.path()), ThinkingEffort::XHigh);
+        assert_eq!(read_last_thinking(Some(home.path())), Some(ThinkingEffort::XHigh));
+        let names = ["review", "skill-builder"];
+        assert_eq!(
+            mentioned_skills("fix it, then /review. Also /review and /src/x /skill-builder", &names),
+            vec!["review".to_string(), "skill-builder".to_string()]
+        );
+        assert!(mentioned_skills("no/review here", &names).is_empty());
     }
 
     #[test]

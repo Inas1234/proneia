@@ -62,7 +62,7 @@ const LEGEND_W: usize = 41;
 /// Where the welcome card's right column starts, at most.
 const WELCOME_LEFT_W: usize = 52;
 /// Rows the slash palette shows at once.
-const PALETTE_ROWS: usize = 10;
+const PALETTE_ROWS: usize = 12;
 /// Columns between picker columns.
 const PICK_GAP: usize = 4;
 /// What the bypass confirm says, as plain text for plain mode.
@@ -269,6 +269,10 @@ pub struct App {
 
     editor: Editor,
     completion_sel: usize,
+    /// Esc closed the palette over a `/word` mid-message; typing reopens it.
+    completion_hidden: bool,
+    /// The provider's usage limits, newest reading per label.
+    usage_limits: Vec<proneia_protocol::UsageLimit>,
     extensions: Vec<CommandSpec>,
     busy_since: Option<Instant>,
     waiter: Option<oneshot::Sender<UserInput>>,
@@ -317,6 +321,8 @@ impl App {
             prompt: None,
             editor: Editor::new(),
             completion_sel: 0,
+            completion_hidden: false,
+            usage_limits: Vec::new(),
             extensions: Vec::new(),
             busy_since: None,
             waiter: None,
@@ -353,7 +359,19 @@ impl App {
     }
 
     pub fn set_model(&mut self, m: &str) {
+        // Another provider means another account and other limits.
+        if self.model.split(':').next() != m.split(':').next() {
+            self.usage_limits.clear();
+        }
         self.model = m.to_owned();
+    }
+
+    /// A new session began: the ledger, context reading and task state start
+    /// over. What is on screen stays in the scrollback.
+    pub fn new_session(&mut self) {
+        self.stats = Default::default();
+        self.task_started = false;
+        self.last_input_tokens = 0;
     }
 
     pub fn set_cap(&mut self, cap: u32) {
@@ -890,7 +908,7 @@ impl App {
         let mut lines = vec![indent(2).push("Keys", t.style(Role::Text).bold())];
         let keys = [
             ("Enter", "send"),
-            ("Alt-Enter, Ctrl-J, \\ Enter", "new line"),
+            ("Shift-Enter, Ctrl-J, \\ Enter", "new line"),
             ("Up / Down", "history"),
             ("Tab", "complete a command"),
             ("Shift-Tab", "next permission mode"),
@@ -1154,6 +1172,14 @@ impl App {
                     fmt_tokens(tokens_freed)
                 );
                 self.notice(NoticeLevel::Info, &msg);
+            }
+            Event::UsageLimits { limits } => {
+                for l in limits {
+                    match self.usage_limits.iter_mut().find(|o| o.label == l.label) {
+                        Some(o) => *o = l,
+                        None => self.usage_limits.push(l),
+                    }
+                }
             }
             Event::StatsUpdated { stats } => {
                 if stats.max_chain_len > 0 {
@@ -1835,6 +1861,7 @@ impl App {
     pub fn on_key(&mut self, key: KeyEvent, burst: bool, now: Instant) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
 
         if ctrl && matches!(key.code, KeyCode::Char('c')) {
             self.ctrl_c(now);
@@ -1872,24 +1899,32 @@ impl App {
             }
             return;
         }
-        let completions = self.completions();
+        let (comp_start, completions) = self.completion_state();
+        // The `/word` is the whole input, so Enter may run it.
+        let whole = comp_start == 0 && self.editor.cursor() == self.editor.text().len();
         match key.code {
             KeyCode::Esc => {
                 if !completions.is_empty() && !self.editor.is_empty() {
-                    self.editor.clear();
+                    if whole {
+                        self.editor.clear();
+                    } else {
+                        self.completion_hidden = true;
+                        return;
+                    }
                 } else if self.is_busy() {
                     self.cancel_task();
                 }
             }
-            KeyCode::Enter if alt || burst => self.editor.insert_char('\n'),
+            KeyCode::Enter if shift || alt || burst => self.editor.insert_char('\n'),
             KeyCode::Char('j') if ctrl => self.editor.insert_char('\n'),
             KeyCode::Enter => {
+                let picked = completions.get(self.completion_sel.min(completions.len().saturating_sub(1)));
                 if self.editor.text().ends_with('\\') {
                     self.editor.backspace();
                     self.editor.insert_char('\n');
-                } else if let Some(spec) =
-                    completions.get(self.completion_sel.min(completions.len().saturating_sub(1)))
-                {
+                } else if let Some(spec) = picked.filter(|_| !whole) {
+                    self.accept_completion(comp_start, &spec.name);
+                } else if let Some(spec) = picked {
                     let typed = self.editor.text().trim_start_matches('/');
                     if typed != spec.name && !spec.args.is_empty() && !spec.args.starts_with('[') {
                         self.editor.set_text(&format!("/{} ", spec.name));
@@ -1905,8 +1940,12 @@ impl App {
                 if let Some(spec) =
                     completions.get(self.completion_sel.min(completions.len().saturating_sub(1)))
                 {
-                    let suffix = if spec.args.is_empty() { "" } else { " " };
-                    self.editor.set_text(&format!("/{}{suffix}", spec.name));
+                    if whole {
+                        let suffix = if spec.args.is_empty() { "" } else { " " };
+                        self.editor.set_text(&format!("/{}{suffix}", spec.name));
+                    } else {
+                        self.accept_completion(comp_start, &spec.name);
+                    }
                 }
             }
             KeyCode::Up if completions.len() > 1 => {
@@ -1951,6 +1990,16 @@ impl App {
             _ => {}
         }
         self.completion_sel = 0;
+        self.completion_hidden = false;
+    }
+
+    /// Put `/name` in place of the `/word` that starts at byte `start`,
+    /// keeping the rest of the message.
+    fn accept_completion(&mut self, start: usize, name: &str) {
+        let at = self.editor.cursor();
+        let spaced = self.editor.text()[at..].starts_with(char::is_whitespace);
+        let with = if spaced { format!("/{name}") } else { format!("/{name} ") };
+        self.editor.replace_before_cursor(start, &with);
     }
 
     fn ctrl_c(&mut self, now: Instant) {
@@ -2061,12 +2110,19 @@ impl App {
     }
 
     fn completions(&self) -> Vec<CommandSpec> {
+        self.completion_state().1
+    }
+
+    /// Where the `/word` at the cursor starts, and the commands it may
+    /// complete to (none once Esc closed the palette).
+    fn completion_state(&self) -> (usize, Vec<CommandSpec>) {
+        if self.completion_hidden {
+            return (0, Vec::new());
+        }
         let mut all = commands::builtins();
         all.extend(self.extensions.iter().cloned());
-        commands::complete(self.editor.text(), &all)
-            .into_iter()
-            .cloned()
-            .collect()
+        let (start, hits) = commands::complete_at(self.editor.text(), self.editor.cursor(), &all);
+        (start, hits.into_iter().cloned().collect())
     }
 
     // ------------------------------------------------------------------
@@ -2240,12 +2296,13 @@ impl App {
             ));
             let row_2 = match status_hint {
                 Some(row) => row,
-                None => status::status_row_2(
+                None => status::status_row_2_with(
                     t,
                     w,
                     &self.stats,
                     self.cap,
                     self.ctx_pct(),
+                    &self.usage_limits,
                     self.ledger_started(),
                 ),
             };
@@ -3079,6 +3136,56 @@ mod tests {
             rx.try_recv().unwrap(),
             UserInput::Command(UiCommand::Cap(10))
         );
+    }
+
+    #[test]
+    fn skills_complete_mid_message_and_shift_enter_adds_a_line() {
+        let mut a = app();
+        a.set_extensions(vec![CommandSpec::new("review", "[task]", "skill: review code").inline()]);
+        let (tx, mut rx) = oneshot::channel();
+        a.request_input(tx);
+        type_str(&mut a, "please /rev");
+        assert_eq!(a.completions().len(), 1);
+        a.on_key(key(KeyCode::Tab), false, Instant::now());
+        assert_eq!(a.editor.text(), "please /review ");
+        type_str(&mut a, "/mo");
+        assert!(a.completions().is_empty(), "built-ins complete only at the start");
+        a.on_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT), false, Instant::now());
+        type_str(&mut a, "x /re");
+        a.on_key(key(KeyCode::Esc), false, Instant::now());
+        assert!(a.completions().is_empty());
+        assert_eq!(a.editor.text(), "please /review /mo\nx /re");
+        a.on_key(key(KeyCode::Enter), false, Instant::now());
+        assert_eq!(rx.try_recv().unwrap(), UserInput::Text("please /review /mo\nx /re".into()));
+    }
+
+    #[test]
+    fn usage_limits_show_after_ctx_and_merge_by_label() {
+        let mut a = app();
+        a.set_model("claude-code:opus");
+        let now = Instant::now();
+        let lim = |label: &str, used: f32| proneia_protocol::UsageLimit { label: label.into(), used_pct: used, resets_at: None };
+        a.on_event(Event::UsageLimits { limits: vec![lim("5h", 12.0), lim("week", 3.0)] }, now);
+        a.on_event(Event::UsageLimits { limits: vec![lim("5h", 14.0)] }, now);
+        a.on_event(Event::StatsUpdated { stats: SessionStats { turns: 1, ..Default::default() } }, now);
+        let (live, _) = a.render_live(now);
+        let row = texts(&live).last().cloned().unwrap();
+        assert!(row.contains("5h 14%") && row.contains("week 3%"), "{row}");
+        a.set_model("claude-code:sonnet");
+        assert_eq!(a.usage_limits.len(), 2, "same account");
+        a.set_model("openai:gpt-5.5");
+        assert!(a.usage_limits.is_empty());
+    }
+
+    #[test]
+    fn new_session_resets_the_ledger() {
+        let mut a = app();
+        let now = Instant::now();
+        a.on_event(Event::StatsUpdated { stats: SessionStats { turns: 3, ..Default::default() } }, now);
+        assert!(a.ledger_started());
+        a.new_session();
+        assert!(!a.ledger_started());
+        assert_eq!(a.stats.turns, 0);
     }
 
     #[test]

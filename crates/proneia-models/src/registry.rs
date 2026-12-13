@@ -21,7 +21,7 @@ pub fn build_adapter(spec: &str, config: &Config) -> anyhow::Result<Arc<dyn Mode
     build_kind(&kind, provider, model, &cfg)
 }
 
-fn default_kind(provider: &str) -> &str {
+pub(crate) fn default_kind(provider: &str) -> &str {
     match provider {
         "anthropic" => "anthropic",
         "claude-oauth" => "claude-oauth",

@@ -185,35 +185,30 @@ pub fn resolve_alias(alias: &str) -> Option<&'static str> {
 }
 
 /// The `thinking` request field for a model and effort, or `None` to omit it
-/// (the model doesn't support thinking, or effort is `off`).
-fn thinking_param(model: &str, effort: ThinkingEffort, max_output_tokens: u32) -> Option<Value> {
-    use ThinkingEffort::*;
-    if !supports_adaptive_thinking(model) || effort == Off {
+/// (the model doesn't support adaptive thinking, or effort is `off`). The
+/// depth goes in `output_config.effort` ([`effort_param`]): these models
+/// reject `budget_tokens`.
+fn thinking_param(model: &str, effort: ThinkingEffort, _max_output_tokens: u32) -> Option<Value> {
+    if !supports_adaptive_thinking(model) || effort == ThinkingEffort::Off {
         return None;
     }
-    match effort {
-        Off => None,
-        Auto => Some(json!({"type": "adaptive", "display": "summarized"})),
-        Low | Medium | High => {
-            let want = match effort {
-                Low => 4_096,
-                Medium => 12_000,
-                High => 24_000,
-                _ => unreachable!(),
-            };
-            // budget must leave room under max_tokens; fall back to adaptive if
-            // there isn't enough headroom.
-            let ceiling = max_output_tokens.saturating_sub(1_024);
-            if ceiling < 1_024 {
-                return Some(json!({"type": "adaptive", "display": "summarized"}));
-            }
-            let budget = want.min(ceiling);
-            Some(json!({"type": "enabled", "budget_tokens": budget}))
-        }
+    Some(json!({"type": "adaptive", "display": "summarized"}))
+}
+
+/// The `output_config.effort` level, or `None` to leave it to the model
+/// (`auto`, `off`, or a model without the effort parameter). A level the
+/// model doesn't take becomes the nearest one it does.
+fn effort_param(model: &str, effort: ThinkingEffort) -> Option<&'static str> {
+    if !supports_adaptive_thinking(model) {
+        return None;
+    }
+    match crate::thinking::thinking_options("anthropic", model).resolve(effort) {
+        ThinkingEffort::Auto | ThinkingEffort::Off => None,
+        e => Some(e.label()),
     }
 }
 
-fn supports_adaptive_thinking(model: &str) -> bool {
+pub(crate) fn supports_adaptive_thinking(model: &str) -> bool {
     [
         "opus-4-6",
         "opus-4-7",
@@ -395,6 +390,9 @@ impl AnthropicAdapter {
         if let Some(t) = thinking_param(&self.model, self.thinking, req.max_output_tokens) {
             body["thinking"] = t;
         }
+        if let Some(e) = effort_param(&self.model, self.thinking) {
+            body["output_config"]["effort"] = json!(e);
+        }
         if self.uses_fallbacks() {
             body["fallbacks"] = json!("default");
         }
@@ -462,6 +460,10 @@ or run `proneia login anthropic`"
                 .map(|s| s.max(0.0).ceil() as u64);
             let text = resp.text().await.unwrap_or_default();
             return Err(http_error(status, retry_after, &text));
+        }
+        let limits = crate::limits::from_headers(resp.headers());
+        if !limits.is_empty() {
+            sink.usage_limits(&limits);
         }
         let mut stream = resp.bytes_stream();
         let mut parser = SseParser::default();

@@ -96,6 +96,8 @@ pub struct ClaudeCodeAdapter {
     dropped_flags: StdMutex<Vec<&'static str>>,
     /// The `model` of the CLI's latest `system`/`init` event.
     init_model: StdMutex<Option<String>>,
+    /// `CLAUDE_CODE_EFFORT_LEVEL` for the CLI; `None` leaves its default.
+    effort: Option<&'static str>,
 }
 
 impl ClaudeCodeAdapter {
@@ -114,6 +116,12 @@ impl ClaudeCodeAdapter {
             session: Mutex::new(None),
             dropped_flags: StdMutex::new(Vec::new()),
             init_model: StdMutex::new(None),
+            effort: match crate::thinking::thinking_options("claude-code", model)
+                .resolve(cfg.thinking.unwrap_or_default())
+            {
+                proneia_protocol::config::ThinkingEffort::Auto | proneia_protocol::config::ThinkingEffort::Off => None,
+                e => Some(e.label()),
+            },
         })
     }
 
@@ -179,6 +187,9 @@ impl ClaudeCodeAdapter {
             .kill_on_drop(true);
         for v in HOST_SESSION_ENV {
             cmd.env_remove(v);
+        }
+        if let Some(e) = self.effort {
+            cmd.env("CLAUDE_CODE_EFFORT_LEVEL", e);
         }
         let mut child = cmd.spawn().map_err(|e| {
             if e.kind() == std::io::ErrorKind::NotFound {
@@ -604,6 +615,12 @@ async fn run_turn<R: AsyncBufRead + Unpin>(
                         }
                     }
                     _ => {}
+                }
+            }
+            "rate_limit_event" => {
+                let limits = crate::limits::from_rate_limit_event(&ev["rate_limit_info"]);
+                if !limits.is_empty() {
+                    sink.usage_limits(&limits);
                 }
             }
             "assistant" => {
